@@ -17,13 +17,13 @@ const { pollDevice } = require('../services/ricoh_snmp');
 
 
 const xlsx = require('xlsx');
-const { getCurrentBillingCycle, getPreviousBillingCycle, performBillingCycleReset } = require('../services/ricoh_billing_cycle');
+const { getCurrentBillingCycle, getPreviousBillingCycle, performBillingCycleReset, sendVendorCounterCutoffReminder, getLiveMachineCountersSnapshot } = require('../services/ricoh_billing_cycle');
 const { generateUniquePin } = require('../services/asset_sync');
 const configService = require('../services/configService');
 // Auto Excel generation function for Ricoh Address Book
 
 
-const generateExcelFile = async (org = (process.env.PLANT_CODE || 'TCF-KG')) => {
+const generateExcelFile = async (org = 'TCF-SG') => {
   try {
     const orgDb = db.getDb ? db.getDb(org) : db;
     const rows = await orgDb('ricoh_device_quotas')
@@ -43,33 +43,44 @@ const generateExcelFile = async (org = (process.env.PLANT_CODE || 'TCF-KG')) => 
       
 
 
-    const data = rows.map(row => ({
-
-
-      'Computer Name': row.computer_name,
-
-
-      'Employee Name': row.inventory_user_name || row.inventory_contact || '-',
-
-
-      'PIN (User Code)': row.user_code || '',
-
-
-      'B/W Quota': row.monthly_quota_bw || 0,
-      'Color Quota': row.monthly_quota_color || 0,
-      'Copy B/W Quota': row.monthly_quota_copier_bw ?? (row.monthly_quota_copier || 0),
-      'Copy Color Quota': row.monthly_quota_copier_color ?? 0,
-      'Copy Total Quota': row.monthly_quota_copier || 0,
-      'Print B/W Usage': Number(row.current_usage_bw) || 0,
-      'Print Color Usage': Number(row.current_usage_color) || 0,
-      'Copy B/W Usage': Number(row.current_usage_copier_bw) || 0,
-      'Copy Color Usage': Number(row.current_usage_copier_color) || 0,
-      'Total Print': (Number(row.current_usage_bw) || 0) + (Number(row.current_usage_color) || 0),
-      'Total Copy': (Number(row.current_usage_copier_bw) || 0) + (Number(row.current_usage_copier_color) || 0),
-      'Grand Total': (Number(row.current_usage_bw) || 0) + (Number(row.current_usage_color) || 0) + (Number(row.current_usage_copier_bw) || 0) + (Number(row.current_usage_copier_color) || 0),
-      'Department': row.department_name || 'Unassigned',
-      'Status': row.status || 'active'
-    }));
+    const data = rows.map(row => {
+      const baseBw = row.base_quota_bw != null ? Number(row.base_quota_bw) : (Number(row.monthly_quota_bw) || 0);
+      const baseCol = row.base_quota_color != null ? Number(row.base_quota_color) : (Number(row.monthly_quota_color) || 0);
+      const baseCbw = row.base_quota_copier_bw != null ? Number(row.base_quota_copier_bw) : (Number(row.monthly_quota_copier_bw) || 0);
+      const baseCcol = row.base_quota_copier_color != null ? Number(row.base_quota_copier_color) : (Number(row.monthly_quota_copier_color) || 0);
+      const extBw = Number(row.extra_quota_bw || 0);
+      const extCol = Number(row.extra_quota_color || 0);
+      const extCbw = Number(row.extra_quota_copier_bw || 0);
+      const extCcol = Number(row.extra_quota_copier_color || 0);
+      return {
+        'Computer Name': row.computer_name,
+        'Employee Name': row.inventory_user_name || row.inventory_contact || '-',
+        'PIN (User Code)': row.user_code || '',
+        'Kuota Baku Print B/W': baseBw,
+        'Penyesuaian Print B/W (+/-)': extBw,
+        'B/W Quota': Math.max(0, baseBw + extBw),
+        'Kuota Baku Print Color': baseCol,
+        'Penyesuaian Print Color (+/-)': extCol,
+        'Color Quota': Math.max(0, baseCol + extCol),
+        'Kuota Baku Copy B/W': baseCbw,
+        'Penyesuaian Copy B/W (+/-)': extCbw,
+        'Copy B/W Quota': Math.max(0, baseCbw + extCbw),
+        'Kuota Baku Copy Color': baseCcol,
+        'Penyesuaian Copy Color (+/-)': extCcol,
+        'Copy Color Quota': Math.max(0, baseCcol + extCcol),
+        'Copy Total Quota': Math.max(0, baseCbw + extCbw) + Math.max(0, baseCcol + extCcol),
+        'Print B/W Usage': Number(row.current_usage_bw) || 0,
+        'Print Color Usage': Number(row.current_usage_color) || 0,
+        'Copy B/W Usage': Number(row.current_usage_copier_bw) || 0,
+        'Copy Color Usage': Number(row.current_usage_copier_color) || 0,
+        'Total Print': (Number(row.current_usage_bw) || 0) + (Number(row.current_usage_color) || 0),
+        'Total Copy': (Number(row.current_usage_copier_bw) || 0) + (Number(row.current_usage_copier_color) || 0),
+        'Grand Total': (Number(row.current_usage_bw) || 0) + (Number(row.current_usage_color) || 0) + (Number(row.current_usage_copier_bw) || 0) + (Number(row.current_usage_copier_color) || 0),
+        'Catatan Penyesuaian': row.quota_adjustment_notes || '',
+        'Department': row.department_name || 'Unassigned',
+        'Status': row.status || 'active'
+      };
+    });
 
 
     
@@ -272,7 +283,8 @@ const syncInventoryToDeviceQuotas = async () => {
 
         const isUnassignedRepair = String(asset.status || '').toLowerCase().includes('repair') && !asset.user_id && !asset.hr_employee_id;
 
-        if (!existingQuota && !isUnassignedRepair) {
+        if (!existingQuota) {
+          if (isUnassignedRepair) continue;
           await db('ricoh_device_quotas').insert({
             computer_name: asset.name,
             ip_address: asset.ip_address || '',
@@ -355,7 +367,8 @@ router.get('/jobs', async (req, res) => {
       .distinctOn('ricoh_print_jobs.id')
       .leftJoin('ricoh_device_quotas', function() {
         this.on(db.raw('LOWER(TRIM(ricoh_print_jobs.user_name))'), '=', db.raw('LOWER(TRIM(ricoh_device_quotas.computer_name))'))
-            .orOn(db.raw("(ricoh_print_jobs.user_id IS NOT NULL AND TRIM(ricoh_print_jobs.user_id) != '' AND LOWER(TRIM(ricoh_print_jobs.user_id)) = LOWER(TRIM(ricoh_device_quotas.user_code)))"));
+            .orOn(db.raw("(ricoh_print_jobs.user_id IS NOT NULL AND TRIM(ricoh_print_jobs.user_id) != '' AND LOWER(TRIM(ricoh_print_jobs.user_id)) = LOWER(TRIM(ricoh_device_quotas.user_code)))"))
+            .orOn(db.raw("(ricoh_print_jobs.user_id IS NOT NULL AND LENGTH(TRIM(ricoh_print_jobs.user_id)) >= 4 AND ricoh_device_quotas.computer_name ILIKE '%' || TRIM(ricoh_print_jobs.user_id) || '%')"));
       })
       .leftJoin('assets', function() {
         this.on('assets.id', '=', 'ricoh_device_quotas.asset_id')
@@ -376,7 +389,7 @@ router.get('/jobs', async (req, res) => {
           hr.id IS NULL AND users.id IS NULL
           AND ricoh_print_jobs.user_id IS NOT NULL 
           AND LENGTH(TRIM(ricoh_print_jobs.user_id)) >= 3
-          AND LOWER(TRIM(hr_spooler.name)) ILIKE '%' || LOWER(TRIM(ricoh_print_jobs.user_id)) || '%'
+          AND REPLACE(LOWER(TRIM(hr_spooler.name)), ' ', '') ILIKE '%' || REPLACE(LOWER(TRIM(ricoh_print_jobs.user_id)), ' ', '') || '%'
         `));
       })
       .leftJoin('ricoh_devices', 'ricoh_print_jobs.printer_ip', 'ricoh_devices.ip')
@@ -384,8 +397,8 @@ router.get('/jobs', async (req, res) => {
         'ricoh_print_jobs.*', 
         'ricoh_device_quotas.user_code as pin_code',
         'assets.id as asset_id',
-        db.raw('COALESCE(assets.hr_employee_id, assets.user_id) as employee_id'),
-        db.raw("COALESCE(hr.name, hr_spooler.name, users.name, assets.contact, '-') as employee_name"),
+        db.raw('COALESCE(assets.hr_employee_id, assets.user_id, hr_spooler.id) as employee_id'),
+        db.raw("COALESCE(NULLIF(TRIM(hr.name), ''), NULLIF(TRIM(hr_spooler.name), ''), NULLIF(TRIM(users.name), ''), NULLIF(TRIM(assets.contact), ''), '-') as employee_name"),
         'assets.contact as inventory_contact',
         db.raw("COALESCE(ricoh_device_quotas.computer_name, assets.name, ricoh_print_jobs.user_name, '-') as asset_computer_name"),
         db.raw("COALESCE(assets.windows_login, assets.contact, ricoh_print_jobs.user_name) as pc_login"),
@@ -393,11 +406,12 @@ router.get('/jobs', async (req, res) => {
         db.raw(`
           CASE 
             WHEN ricoh_device_quotas.user_code IS NOT NULL AND ricoh_print_jobs.user_id = ricoh_device_quotas.user_code THEN 1
-            WHEN LOWER(TRIM(ricoh_print_jobs.user_name)) = LOWER(TRIM(SPLIT_PART(assets.windows_login, ?, 2))) THEN 2
-            WHEN LOWER(TRIM(ricoh_print_jobs.user_name)) = LOWER(TRIM(assets.windows_login)) THEN 3
-            WHEN LOWER(TRIM(ricoh_print_jobs.user_name)) = LOWER(TRIM(assets.name)) THEN 4
-            WHEN LOWER(TRIM(ricoh_print_jobs.user_name)) = LOWER(TRIM(SPLIT_PART(assets.contact, '@', 1))) THEN 5
-            ELSE 6
+            WHEN ricoh_print_jobs.user_id IS NOT NULL AND LENGTH(TRIM(ricoh_print_jobs.user_id)) >= 4 AND ricoh_device_quotas.computer_name ILIKE '%' || TRIM(ricoh_print_jobs.user_id) || '%' THEN 2
+            WHEN LOWER(TRIM(ricoh_print_jobs.user_name)) = LOWER(TRIM(SPLIT_PART(assets.windows_login, ?, 2))) THEN 3
+            WHEN LOWER(TRIM(ricoh_print_jobs.user_name)) = LOWER(TRIM(assets.windows_login)) THEN 4
+            WHEN LOWER(TRIM(ricoh_print_jobs.user_name)) = LOWER(TRIM(assets.name)) THEN 5
+            WHEN LOWER(TRIM(ricoh_print_jobs.user_name)) = LOWER(TRIM(SPLIT_PART(assets.contact, '@', 1))) THEN 6
+            ELSE 7
           END as match_priority
         `, ['\\'])
       )
@@ -725,16 +739,39 @@ router.get('/departments', async (req, res) => {
       const uCopier = uCopierBw + uCopierColor;
       
       // Auto-accumulate quotas from member devices (User / PC Quotas)
-      const sumQuotaBw = deptDevices.reduce((sum, d) => sum + (Number(d.monthly_quota_bw) || 0), 0);
-      const sumQuotaColor = deptDevices.reduce((sum, d) => sum + (Number(d.monthly_quota_color) || 0), 0);
+      const sumBaseBw = deptDevices.reduce((sum, d) => sum + (d.base_quota_bw != null ? Number(d.base_quota_bw) : (Number(d.monthly_quota_bw) || 0)), 0);
+      const sumBaseColor = deptDevices.reduce((sum, d) => sum + (d.base_quota_color != null ? Number(d.base_quota_color) : (Number(d.monthly_quota_color) || 0)), 0);
+      const sumBaseCopierBw = deptDevices.reduce((sum, d) => {
+        const fb = Number(d.monthly_quota_copier) || 200;
+        const c = d.monthly_quota_copier_bw != null ? Number(d.monthly_quota_copier_bw) : Math.round(fb * 0.8);
+        return sum + (d.base_quota_copier_bw != null ? Number(d.base_quota_copier_bw) : c);
+      }, 0);
+      const sumBaseCopierColor = deptDevices.reduce((sum, d) => {
+        const fb = Number(d.monthly_quota_copier) || 200;
+        const bw = d.monthly_quota_copier_bw != null ? Number(d.monthly_quota_copier_bw) : Math.round(fb * 0.8);
+        const c = d.monthly_quota_copier_color != null ? Number(d.monthly_quota_copier_color) : Math.max(0, fb - bw);
+        return sum + (d.base_quota_copier_color != null ? Number(d.base_quota_copier_color) : c);
+      }, 0);
+
+      const sumExtraBw = deptDevices.reduce((sum, d) => sum + (Number(d.extra_quota_bw) || 0), 0);
+      const sumExtraColor = deptDevices.reduce((sum, d) => sum + (Number(d.extra_quota_color) || 0), 0);
+      const sumExtraCopierBw = deptDevices.reduce((sum, d) => sum + (Number(d.extra_quota_copier_bw) || 0), 0);
+      const sumExtraCopierColor = deptDevices.reduce((sum, d) => sum + (Number(d.extra_quota_copier_color) || 0), 0);
+
+      const sumQuotaBw = deptDevices.reduce((sum, d) => sum + Math.max(0, (d.base_quota_bw != null ? Number(d.base_quota_bw) : (Number(d.monthly_quota_bw) || 0)) + (Number(d.extra_quota_bw) || 0)), 0);
+      const sumQuotaColor = deptDevices.reduce((sum, d) => sum + Math.max(0, (d.base_quota_color != null ? Number(d.base_quota_color) : (Number(d.monthly_quota_color) || 0)) + (Number(d.extra_quota_color) || 0)), 0);
       const sumQuotaCopierBw = deptDevices.reduce((sum, d) => {
         const fb = Number(d.monthly_quota_copier) || 200;
-        return sum + (d.monthly_quota_copier_bw != null ? Number(d.monthly_quota_copier_bw) : Math.round(fb * 0.8));
+        const c = d.monthly_quota_copier_bw != null ? Number(d.monthly_quota_copier_bw) : Math.round(fb * 0.8);
+        const b = d.base_quota_copier_bw != null ? Number(d.base_quota_copier_bw) : c;
+        return sum + Math.max(0, b + (Number(d.extra_quota_copier_bw) || 0));
       }, 0);
       const sumQuotaCopierColor = deptDevices.reduce((sum, d) => {
         const fb = Number(d.monthly_quota_copier) || 200;
         const bw = d.monthly_quota_copier_bw != null ? Number(d.monthly_quota_copier_bw) : Math.round(fb * 0.8);
-        return sum + (d.monthly_quota_copier_color != null ? Number(d.monthly_quota_copier_color) : Math.max(0, fb - bw));
+        const c = d.monthly_quota_copier_color != null ? Number(d.monthly_quota_copier_color) : Math.max(0, fb - bw);
+        const b = d.base_quota_copier_color != null ? Number(d.base_quota_copier_color) : c;
+        return sum + Math.max(0, b + (Number(d.extra_quota_copier_color) || 0));
       }, 0);
       const sumQuotaCopier = sumQuotaCopierBw + sumQuotaCopierColor;
 
@@ -756,6 +793,14 @@ router.get('/departments', async (req, res) => {
 
       return {
         ...dept,
+        base_quota_bw: deptDevices.length > 0 ? sumBaseBw : qBw,
+        base_quota_color: deptDevices.length > 0 ? sumBaseColor : qColor,
+        base_quota_copier_bw: deptDevices.length > 0 ? sumBaseCopierBw : qCopierBw,
+        base_quota_copier_color: deptDevices.length > 0 ? sumBaseCopierColor : qCopierColor,
+        extra_quota_bw: sumExtraBw,
+        extra_quota_color: sumExtraColor,
+        extra_quota_copier_bw: sumExtraCopierBw,
+        extra_quota_copier_color: sumExtraCopierColor,
         monthly_quota_bw: qBw,
         monthly_quota_color: qColor,
         monthly_quota_copier: qCopier,
@@ -1174,14 +1219,27 @@ router.get('/devices/quotas', async (req, res) => {
       .orderBy('ricoh_device_quotas.computer_name', 'asc');
 
     const enriched = rows.map(r => {
-      const qBw = r.monthly_quota_bw != null ? Number(r.monthly_quota_bw) : 1000;
+      const fbCopier = r.monthly_quota_copier != null ? Number(r.monthly_quota_copier) : 190;
+      const defCpyBw = r.monthly_quota_copier_bw != null ? Number(r.monthly_quota_copier_bw) : Math.round(fbCopier * 0.8);
+      const defCpyCol = r.monthly_quota_copier_color != null ? Number(r.monthly_quota_copier_color) : Math.max(0, fbCopier - defCpyBw);
+
+      const baseBw = r.base_quota_bw != null ? Number(r.base_quota_bw) : (r.monthly_quota_bw != null ? Number(r.monthly_quota_bw) : 950);
+      const baseColor = r.base_quota_color != null ? Number(r.base_quota_color) : (r.monthly_quota_color != null ? Number(r.monthly_quota_color) : 475);
+      const baseCopierBw = r.base_quota_copier_bw != null ? Number(r.base_quota_copier_bw) : defCpyBw;
+      const baseCopierColor = r.base_quota_copier_color != null ? Number(r.base_quota_copier_color) : defCpyCol;
+
+      const extraBw = Number(r.extra_quota_bw || 0);
+      const extraColor = Number(r.extra_quota_color || 0);
+      const extraCopierBw = Number(r.extra_quota_copier_bw || 0);
+      const extraCopierColor = Number(r.extra_quota_copier_color || 0);
+
+      const qBw = Math.max(0, baseBw + extraBw);
       const uBw = Number(r.current_usage_bw) || 0;
-      const qColor = r.monthly_quota_color != null ? Number(r.monthly_quota_color) : 500;
+      const qColor = Math.max(0, baseColor + extraColor);
       const uColor = Number(r.current_usage_color) || 0;
 
-      const fbCopier = r.monthly_quota_copier != null ? Number(r.monthly_quota_copier) : 200;
-      const qCopierBw = r.monthly_quota_copier_bw != null ? Number(r.monthly_quota_copier_bw) : Math.round(fbCopier * 0.8);
-      const qCopierColor = r.monthly_quota_copier_color != null ? Number(r.monthly_quota_copier_color) : Math.max(0, fbCopier - qCopierBw);
+      const qCopierBw = Math.max(0, baseCopierBw + extraCopierBw);
+      const qCopierColor = Math.max(0, baseCopierColor + extraCopierColor);
       const uCopierBw = Number(r.current_usage_copier_bw) || 0;
       const uCopierColor = Number(r.current_usage_copier_color) || 0;
 
@@ -1197,6 +1255,16 @@ router.get('/devices/quotas', async (req, res) => {
 
       const rowOut = {
         ...r,
+        base_quota_bw: baseBw,
+        base_quota_color: baseColor,
+        base_quota_copier_bw: baseCopierBw,
+        base_quota_copier_color: baseCopierColor,
+        extra_quota_bw: extraBw,
+        extra_quota_color: extraColor,
+        extra_quota_copier_bw: extraCopierBw,
+        extra_quota_copier_color: extraCopierColor,
+        total_base_quota: baseBw + baseColor + baseCopierBw + baseCopierColor,
+        total_extra_quota: extraBw + extraColor + extraCopierBw + extraCopierColor,
         monthly_quota_bw: qBw,
         monthly_quota_color: qColor,
         monthly_quota_copier_bw: qCopierBw,
@@ -1275,6 +1343,15 @@ router.put('/devices/quotas/:id/quota', async (req, res) => {
       monthly_quota_copier,
       monthly_quota_copier_bw,
       monthly_quota_copier_color,
+      base_quota_bw,
+      base_quota_color,
+      base_quota_copier_bw,
+      base_quota_copier_color,
+      extra_quota_bw,
+      extra_quota_color,
+      extra_quota_copier_bw,
+      extra_quota_copier_color,
+      quota_adjustment_notes,
       user_code,
       department_id,
       supervisor_hr_id,
@@ -1303,17 +1380,29 @@ router.put('/devices/quotas/:id/quota', async (req, res) => {
     }
     const resolvedNotifyMode = wa_notify_mode !== undefined ? (wa_notify_mode || 'auto') : (targetDevice.wa_notify_mode || 'auto');
 
-    let resolvedCpyBw = targetDevice.monthly_quota_copier_bw != null ? Number(targetDevice.monthly_quota_copier_bw) : Math.round((Number(targetDevice.monthly_quota_copier) || 200) * 0.8);
-    let resolvedCpyCol = targetDevice.monthly_quota_copier_color != null ? Number(targetDevice.monthly_quota_copier_color) : Math.max(0, (Number(targetDevice.monthly_quota_copier) || 200) - resolvedCpyBw);
-    if (monthly_quota_copier_bw !== undefined || monthly_quota_copier_color !== undefined) {
-      if (monthly_quota_copier_bw !== undefined) resolvedCpyBw = Number(monthly_quota_copier_bw) || 0;
-      if (monthly_quota_copier_color !== undefined) resolvedCpyCol = Number(monthly_quota_copier_color) || 0;
-    } else if (monthly_quota_copier !== undefined) {
-      const totalCpy = Number(monthly_quota_copier) || 0;
-      resolvedCpyBw = Math.round(totalCpy * 0.8);
-      resolvedCpyCol = Math.max(0, totalCpy - resolvedCpyBw);
-    }
-    const resolvedCpyTotal = resolvedCpyBw + resolvedCpyCol;
+    const curBaseBw = targetDevice.base_quota_bw != null ? Number(targetDevice.base_quota_bw) : (Number(targetDevice.monthly_quota_bw) || 0);
+    const curBaseCol = targetDevice.base_quota_color != null ? Number(targetDevice.base_quota_color) : (Number(targetDevice.monthly_quota_color) || 0);
+    const curBaseCbw = targetDevice.base_quota_copier_bw != null ? Number(targetDevice.base_quota_copier_bw) : (targetDevice.monthly_quota_copier_bw != null ? Number(targetDevice.monthly_quota_copier_bw) : Math.round((Number(targetDevice.monthly_quota_copier) || 190) * 0.8));
+    const curBaseCcol = targetDevice.base_quota_copier_color != null ? Number(targetDevice.base_quota_copier_color) : (targetDevice.monthly_quota_copier_color != null ? Number(targetDevice.monthly_quota_copier_color) : Math.max(0, (Number(targetDevice.monthly_quota_copier) || 190) - curBaseCbw));
+
+    const nextBaseBw = base_quota_bw !== undefined ? (Number(base_quota_bw) || 0) : (monthly_quota_bw !== undefined && extra_quota_bw === undefined ? (Number(monthly_quota_bw) || 0) : curBaseBw);
+    const nextBaseCol = base_quota_color !== undefined ? (Number(base_quota_color) || 0) : (monthly_quota_color !== undefined && extra_quota_color === undefined ? (Number(monthly_quota_color) || 0) : curBaseCol);
+    const nextBaseCbw = base_quota_copier_bw !== undefined ? (Number(base_quota_copier_bw) || 0) : (monthly_quota_copier_bw !== undefined && extra_quota_copier_bw === undefined ? (Number(monthly_quota_copier_bw) || 0) : curBaseCbw);
+    const nextBaseCcol = base_quota_copier_color !== undefined ? (Number(base_quota_copier_color) || 0) : (monthly_quota_copier_color !== undefined && extra_quota_copier_color === undefined ? (Number(monthly_quota_copier_color) || 0) : curBaseCcol);
+
+    const nextExtraBw = extra_quota_bw !== undefined ? (parseInt(extra_quota_bw, 10) || 0) : (Number(targetDevice.extra_quota_bw) || 0);
+    const nextExtraCol = extra_quota_color !== undefined ? (parseInt(extra_quota_color, 10) || 0) : (Number(targetDevice.extra_quota_color) || 0);
+    const nextExtraCbw = extra_quota_copier_bw !== undefined ? (parseInt(extra_quota_copier_bw, 10) || 0) : (Number(targetDevice.extra_quota_copier_bw) || 0);
+    const nextExtraCcol = extra_quota_copier_color !== undefined ? (parseInt(extra_quota_copier_color, 10) || 0) : (Number(targetDevice.extra_quota_copier_color) || 0);
+
+    const effBw = Math.max(0, nextBaseBw + nextExtraBw);
+    const effCol = Math.max(0, nextBaseCol + nextExtraCol);
+    const effCbw = Math.max(0, nextBaseCbw + nextExtraCbw);
+    const effCcol = Math.max(0, nextBaseCcol + nextExtraCcol);
+    const resolvedCpyBw = effCbw;
+    const resolvedCpyCol = effCcol;
+    const resolvedCpyTotal = effCbw + effCcol;
+    const resolvedNotes = quota_adjustment_notes !== undefined ? (quota_adjustment_notes || null) : targetDevice.quota_adjustment_notes;
 
     // Check if the new user_code is different and already belongs to another device
     if (user_code && user_code !== targetDevice.user_code) {
@@ -1372,9 +1461,29 @@ router.put('/devices/quotas/:id/quota', async (req, res) => {
         }
     }
 
+    const addedExtra =
+      nextExtraBw > (Number(targetDevice.extra_quota_bw) || 0) ||
+      nextExtraCol > (Number(targetDevice.extra_quota_color) || 0) ||
+      nextExtraCbw > (Number(targetDevice.extra_quota_copier_bw) || 0) ||
+      nextExtraCcol > (Number(targetDevice.extra_quota_copier_color) || 0);
+
+    const totalUsageBw = (Number(targetDevice.current_usage_bw) || 0) + (Number(targetDevice.current_usage_copier_bw) || 0);
+    const totalUsageCol = (Number(targetDevice.current_usage_color) || 0) + (Number(targetDevice.current_usage_copier_color) || 0);
+    const poolWithinLimit = totalUsageBw < effBw && totalUsageCol < effCol;
+
     const updatePayload = {
-      monthly_quota_bw,
-      monthly_quota_color,
+      base_quota_bw: nextBaseBw,
+      base_quota_color: nextBaseCol,
+      base_quota_copier_bw: nextBaseCbw,
+      base_quota_copier_color: nextBaseCcol,
+      extra_quota_bw: nextExtraBw,
+      extra_quota_color: nextExtraCol,
+      extra_quota_copier_bw: nextExtraCbw,
+      extra_quota_copier_color: nextExtraCcol,
+      quota_adjustment_notes: resolvedNotes,
+      monthly_quota_bw: effBw,
+      monthly_quota_color: effCol,
+      monthly_quota: effBw + effCol,
       monthly_quota_copier_bw: resolvedCpyBw,
       monthly_quota_copier_color: resolvedCpyCol,
       monthly_quota_copier: resolvedCpyTotal,
@@ -1383,18 +1492,62 @@ router.put('/devices/quotas/:id/quota', async (req, res) => {
       supervisor_hr_id: resolvedSupHrId,
       supervisor_name: resolvedSupName,
       supervisor_whatsapp: resolvedSupWa,
-      wa_notify_mode: resolvedNotifyMode
+      wa_notify_mode: resolvedNotifyMode,
+      ...(targetDevice.status === 'locked' && (addedExtra || poolWithinLimit) ? { status: 'active' } : {}),
+      ...(targetDevice.copier_bw_status === 'locked' && (addedExtra || totalUsageBw < effBw) ? { copier_bw_status: 'active' } : {}),
+      ...(targetDevice.copier_color_status === 'locked' && (addedExtra || totalUsageCol < effCol) ? { copier_color_status: 'active' } : {})
     };
 
     const updated = await db('ricoh_device_quotas').where('id', req.params.id).update(updatePayload);
 
-    await generateExcelFile();
+    // Audit log quota adjustment history
+    const prevExtraBw = Number(targetDevice.extra_quota_bw) || 0;
+    const prevExtraCol = Number(targetDevice.extra_quota_color) || 0;
+    const prevExtraCbw = Number(targetDevice.extra_quota_copier_bw) || 0;
+    const prevExtraCcol = Number(targetDevice.extra_quota_copier_color) || 0;
+    const diffBw = nextExtraBw - prevExtraBw;
+    const diffCol = nextExtraCol - prevExtraCol;
+    const diffCbw = nextExtraCbw - prevExtraCbw;
+    const diffCcol = nextExtraCcol - prevExtraCcol;
+    const diffTotal = diffBw + diffCol + diffCbw + diffCcol;
+
+    if (diffTotal !== 0 || (resolvedNotes && resolvedNotes !== targetDevice.quota_adjustment_notes)) {
+      try {
+        const userDept = await db('ricoh_departments').where('id', targetDevice.department_id || department_id).first();
+        await db('ricoh_quota_history').insert({
+          device_id: targetDevice.id,
+          computer_name: targetDevice.computer_name,
+          user_name: targetDevice.inventory_user_name || targetDevice.user_code || targetDevice.computer_name,
+          department_name: userDept?.name || 'General',
+          action_type: diffTotal > 0 ? 'EXTRA_QUOTA_ADDED' : diffTotal < 0 ? 'EXTRA_QUOTA_REDUCED' : 'EXTRA_QUOTA_UPDATED',
+          amount_total: diffTotal !== 0 ? diffTotal : (nextExtraBw + nextExtraCol + nextExtraCbw + nextExtraCcol),
+          amount_bw: diffBw,
+          amount_color: diffCol,
+          amount_copier_bw: diffCbw,
+          amount_copier_color: diffCcol,
+          reason: resolvedNotes || (diffTotal > 0 ? `Penambahan kuota +${diffTotal} lbr` : `Penyesuaian kuota ${diffTotal} lbr`),
+          actor: req.user?.name || req.body.admin_name || 'Admin',
+          created_at: new Date()
+        });
+      } catch (histErr) {
+        console.warn('[RICOH_QUOTA_HISTORY] Log error:', histErr.message);
+      }
+    }
+
+    if (addedExtra) {
+      try {
+        await db('ricoh_quota_notifications').where('device_id', req.params.id).del();
+      } catch (e) {}
+    }
+
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
+    await generateExcelFile(targetOrg);
     await syncDepartmentQuotas(targetDevice.department_id || department_id);
 
-    // Check if new quota unblocks user
+    // Check if new quota unblocks user on physical copier
     try {
       const { checkAndEnforceCopierQuotas } = require('../services/ricoh_copier_lock');
-      checkAndEnforceCopierQuotas();
+      checkAndEnforceCopierQuotas(targetOrg).catch(() => {});
     } catch(e) {}
 
     res.json({ updated });
@@ -1468,7 +1621,7 @@ router.put('/devices/quotas/:id/copier-status', async (req, res) => {
 // POST /api/ricoh/block-unregistered-pins - Block Copy & Print on all Ricoh PINs not registered in app
 router.post('/block-unregistered-pins', async (req, res) => {
   try {
-    const org = req.organization || req.headers['x-organization'] || (process.env.PLANT_CODE || 'TCF-KG');
+    const org = req.organization || req.headers['x-organization'] || 'TCF-SG';
     const { lockUnregisteredRicohPins } = require('../services/ricoh_copier_lock');
     const result = await lockUnregisteredRicohPins(org);
     res.json(result);
@@ -1513,18 +1666,31 @@ router.delete('/devices/quotas/:id', async (req, res) => {
 
 router.post('/devices/quotas/reset-all', async (req, res) => {
   try {
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
-    const result = await performBillingCycleReset(null, targetOrg);
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
+    const enableEnforcement = req.body?.enableEnforcement !== false;
+    const result = await performBillingCycleReset(null, targetOrg, { enableEnforcement });
     await generateExcelFile(targetOrg);
-    res.json({ message: `All device print quotas reset successfully for ${targetOrg} (21st billing cycle archived)`, ...result });
+    res.json({ message: `Cutoff Page Counter & Reset Siklus berhasil dijalankan untuk ${targetOrg}`, ...result });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-router.get('/billing-cycle/current', (req, res) => {
+router.post('/billing-cycle/send-cutoff-reminder', async (req, res) => {
   try {
-    res.json(getCurrentBillingCycle());
+    const targetOrg = req.body?.organization || req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
+    const result = await sendVendorCounterCutoffReminder(targetOrg);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/billing-cycle/current', async (req, res) => {
+  try {
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
+    const snapshots = await getLiveMachineCountersSnapshot(targetOrg).catch(() => []);
+    res.json({ ...getCurrentBillingCycle(), previousCycle: getPreviousBillingCycle(), machineCounters: snapshots });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1563,33 +1729,51 @@ router.get('/devices/quotas/export-excel', async (req, res) => {
       
 
 
-    const data = rows.map(row => ({
-
-
-      'Computer Name': row.computer_name,
-
-
-      'Employee Name': row.inventory_user_name || row.inventory_contact || '-',
-
-
-      'PIN (User Code)': row.user_code || '',
-
-
-      'B/W Quota': row.monthly_quota_bw || 0,
-      'Color Quota': row.monthly_quota_color || 0,
-      'Copy B/W Quota': row.monthly_quota_copier_bw ?? (row.monthly_quota_copier || 0),
-      'Copy Color Quota': row.monthly_quota_copier_color ?? 0,
-      'Copy Total Quota': row.monthly_quota_copier || 0,
-      'Print B/W Usage': Number(row.current_usage_bw) || 0,
-      'Print Color Usage': Number(row.current_usage_color) || 0,
-      'Copy B/W Usage': Number(row.current_usage_copier_bw) || 0,
-      'Copy Color Usage': Number(row.current_usage_copier_color) || 0,
-      'Total Print': (Number(row.current_usage_bw) || 0) + (Number(row.current_usage_color) || 0),
-      'Total Copy': (Number(row.current_usage_copier_bw) || 0) + (Number(row.current_usage_copier_color) || 0),
-      'Grand Total': (Number(row.current_usage_bw) || 0) + (Number(row.current_usage_color) || 0) + (Number(row.current_usage_copier_bw) || 0) + (Number(row.current_usage_copier_color) || 0),
-      'Department': row.department_name || 'Unassigned',
-      'Status': row.status || 'active'
-    }));
+    const data = rows.map(row => {
+      const baseBw = row.base_quota_bw != null ? Number(row.base_quota_bw) : (Number(row.monthly_quota_bw) || 0);
+      const baseCol = row.base_quota_color != null ? Number(row.base_quota_color) : (Number(row.monthly_quota_color) || 0);
+      const baseCbw = row.base_quota_copier_bw != null ? Number(row.base_quota_copier_bw) : (Number(row.monthly_quota_copier_bw) || 0);
+      const baseCcol = row.base_quota_copier_color != null ? Number(row.base_quota_copier_color) : (Number(row.monthly_quota_copier_color) || 0);
+      const extBw = Number(row.extra_quota_bw || 0);
+      const extCol = Number(row.extra_quota_color || 0);
+      const extCbw = Number(row.extra_quota_copier_bw || 0);
+      const extCcol = Number(row.extra_quota_copier_color || 0);
+      const effBw = Math.max(0, baseBw + extBw);
+      const effCol = Math.max(0, baseCol + extCol);
+      const effCbw = Math.max(0, baseCbw + extCbw);
+      const effCcol = Math.max(0, baseCcol + extCcol);
+      return {
+        'Computer Name': row.computer_name,
+        'Employee Name': row.inventory_user_name || row.inventory_contact || '-',
+        'PIN (User Code)': row.user_code || '',
+        'Kuota Baku Print B/W': baseBw,
+        'Penyesuaian Print B/W (+/-)': extBw,
+        'B/W Quota': effBw,
+        'Kuota Baku Print Color': baseCol,
+        'Penyesuaian Print Color (+/-)': extCol,
+        'Color Quota': effCol,
+        'Kuota Baku Copy B/W': baseCbw,
+        'Penyesuaian Copy B/W (+/-)': extCbw,
+        'Copy B/W Quota': effCbw,
+        'Kuota Baku Copy Color': baseCcol,
+        'Penyesuaian Copy Color (+/-)': extCcol,
+        'Copy Color Quota': effCcol,
+        'Copy Total Quota': effCbw + effCcol,
+        'Total Kuota Baku': baseBw + baseCol + baseCbw + baseCcol,
+        'Total Penambahan/Pengurangan (+/-)': extBw + extCol + extCbw + extCcol,
+        'Total Kuota Efektif': effBw + effCol + effCbw + effCcol,
+        'Print B/W Usage': Number(row.current_usage_bw) || 0,
+        'Print Color Usage': Number(row.current_usage_color) || 0,
+        'Copy B/W Usage': Number(row.current_usage_copier_bw) || 0,
+        'Copy Color Usage': Number(row.current_usage_copier_color) || 0,
+        'Total Print': (Number(row.current_usage_bw) || 0) + (Number(row.current_usage_color) || 0),
+        'Total Copy': (Number(row.current_usage_copier_bw) || 0) + (Number(row.current_usage_copier_color) || 0),
+        'Grand Total': (Number(row.current_usage_bw) || 0) + (Number(row.current_usage_color) || 0) + (Number(row.current_usage_copier_bw) || 0) + (Number(row.current_usage_copier_color) || 0),
+        'Catatan Penyesuaian': row.quota_adjustment_notes || '',
+        'Department': row.department_name || 'Unassigned',
+        'Status': row.status || 'active'
+      };
+    });
 
 
     
@@ -1799,6 +1983,19 @@ router.get('/reports/user-details', async (req, res) => {
       .orderBy('timestamp', 'desc')
       .limit(50);
 
+    let quota_history = [];
+    try {
+      quota_history = await db('ricoh_quota_history')
+        .where(function() {
+          if (profile.id) this.where('device_id', profile.id);
+          if (profile.computer_name) this.orWhere('computer_name', profile.computer_name);
+        })
+        .orderBy('created_at', 'desc')
+        .limit(50);
+    } catch (e) {
+      console.warn('[RICOH_QUOTA_HISTORY] Fetch warn:', e.message);
+    }
+
     res.json({
       success: true,
       profile: {
@@ -1812,13 +2009,25 @@ router.get('/reports/user-details', async (req, res) => {
         copier_status: profile.copier_status,
         ip_address: profile.ip_address || profile.inventory_ip,
         user_whatsapp: profile.user_whatsapp,
-        monthly_quota_bw: profile.monthly_quota_bw != null ? Number(profile.monthly_quota_bw) : 1000,
+        base_quota_bw: profile.base_quota_bw != null ? Number(profile.base_quota_bw) : (Number(profile.monthly_quota_bw) || 950),
+        base_quota_color: profile.base_quota_color != null ? Number(profile.base_quota_color) : (Number(profile.monthly_quota_color) || 475),
+        base_quota_copier_bw: profile.base_quota_copier_bw != null ? Number(profile.base_quota_copier_bw) : (Number(profile.monthly_quota_copier_bw) || 152),
+        base_quota_copier_color: profile.base_quota_copier_color != null ? Number(profile.base_quota_copier_color) : (Number(profile.monthly_quota_copier_color) || 38),
+        extra_quota_bw: Number(profile.extra_quota_bw || 0),
+        extra_quota_color: Number(profile.extra_quota_color || 0),
+        extra_quota_copier_bw: Number(profile.extra_quota_copier_bw || 0),
+        extra_quota_copier_color: Number(profile.extra_quota_copier_color || 0),
+        quota_adjustment_notes: profile.quota_adjustment_notes || '',
+        monthly_quota_bw: profile.monthly_quota_bw != null ? Number(profile.monthly_quota_bw) : 950,
         current_usage_bw: profile.current_usage_bw || 0,
-        monthly_quota_color: profile.monthly_quota_color != null ? Number(profile.monthly_quota_color) : 500,
+        monthly_quota_color: profile.monthly_quota_color != null ? Number(profile.monthly_quota_color) : 475,
         current_usage_color: profile.current_usage_color || 0,
-        monthly_quota_copier: profile.monthly_quota_copier != null ? Number(profile.monthly_quota_copier) : 200,
+        monthly_quota_copier: profile.monthly_quota_copier != null ? Number(profile.monthly_quota_copier) : 190,
+        monthly_quota_copier_bw: profile.monthly_quota_copier_bw != null ? Number(profile.monthly_quota_copier_bw) : 152,
+        monthly_quota_copier_color: profile.monthly_quota_copier_color != null ? Number(profile.monthly_quota_copier_color) : 38,
         current_usage_copier_bw: profile.current_usage_copier_bw || 0,
-        total_usage_cycle: (Number(profile.current_usage_bw) || 0) + (Number(profile.current_usage_color) || 0) + (Number(profile.current_usage_copier_bw) || 0)
+        current_usage_copier_color: profile.current_usage_copier_color || 0,
+        total_usage_cycle: (Number(profile.current_usage_bw) || 0) + (Number(profile.current_usage_color) || 0) + (Number(profile.current_usage_copier_bw) || 0) + (Number(profile.current_usage_copier_color) || 0)
       },
       stats: {
         today_jobs: Number(todayStats?.total_jobs || 0),
@@ -1827,7 +2036,8 @@ router.get('/reports/user-details', async (req, res) => {
         week_pages: Number(weekStats?.total_pages || 0)
       },
       jobs,
-      logs
+      logs,
+      quota_history
     });
   } catch (err) {
     console.error('Error fetching user print details:', err);
@@ -1899,7 +2109,7 @@ router.get('/reports/user-details/export', async (req, res) => {
       .orderBy('ricoh_print_jobs.id', 'desc')
       .limit(1000);
 
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const summaryData = [
       { Parameter: 'Cabang / Lokasi Plant', Nilai: targetOrg === 'TCF-KG' ? 'PT. Tri Centrum Fortuna - Plant Karawang (KG)' : 'PT. Tri Centrum Fortuna - Plant Sadang (SG)' },
       { Parameter: 'Nama Komputer / Hostname', Nilai: profile.computer_name },
@@ -1910,10 +2120,14 @@ router.get('/reports/user-details/export', async (req, res) => {
       { Parameter: 'Status Fotokopi', Nilai: profile.copier_status || 'Active' },
       { Parameter: 'WhatsApp', Nilai: profile.user_whatsapp || '-' },
       { Parameter: '---', Nilai: '---' },
-      { Parameter: 'Kuota B/W Siklus Ini', Nilai: `${profile.current_usage_bw || 0} / ${profile.monthly_quota_bw || 1000} lembar` },
-      { Parameter: 'Kuota Warna Siklus Ini', Nilai: `${profile.current_usage_color || 0} / ${profile.monthly_quota_color || 500} lembar` },
-      { Parameter: 'Kuota Fotokopi Siklus Ini', Nilai: `${profile.current_usage_copier_bw || 0} / ${profile.monthly_quota_copier || 200} lembar` },
-      { Parameter: 'Total Pemakaian Siklus', Nilai: `${(Number(profile.current_usage_bw)||0) + (Number(profile.current_usage_color)||0) + (Number(profile.current_usage_copier_bw)||0)} lembar` }
+      { Parameter: 'Kuota Baku (Utama)', Nilai: `Print BW: ${profile.base_quota_bw ?? profile.monthly_quota_bw ?? 950} | Print Col: ${profile.base_quota_color ?? profile.monthly_quota_color ?? 475} | Copy BW: ${profile.base_quota_copier_bw ?? profile.monthly_quota_copier_bw ?? 152} | Copy Col: ${profile.base_quota_copier_color ?? profile.monthly_quota_copier_color ?? 38} lembar` },
+      { Parameter: 'Penambahan / Pengurangan Siklus Ini (+/-)', Nilai: `Print BW: ${Number(profile.extra_quota_bw||0) >= 0 ? '+' : ''}${profile.extra_quota_bw || 0} | Print Col: ${Number(profile.extra_quota_color||0) >= 0 ? '+' : ''}${profile.extra_quota_color || 0} | Copy BW: ${Number(profile.extra_quota_copier_bw||0) >= 0 ? '+' : ''}${profile.extra_quota_copier_bw || 0} | Copy Col: ${Number(profile.extra_quota_copier_color||0) >= 0 ? '+' : ''}${profile.extra_quota_copier_color || 0} lembar` },
+      { Parameter: 'Catatan Penyesuaian Kuota', Nilai: profile.quota_adjustment_notes || '-' },
+      { Parameter: 'Kuota B/W Siklus Ini (Efektif)', Nilai: `${profile.current_usage_bw || 0} / ${profile.monthly_quota_bw || 950} lembar` },
+      { Parameter: 'Kuota Warna Siklus Ini (Efektif)', Nilai: `${profile.current_usage_color || 0} / ${profile.monthly_quota_color || 475} lembar` },
+      { Parameter: 'Kuota Fotokopi B/W Siklus Ini (Efektif)', Nilai: `${profile.current_usage_copier_bw || 0} / ${profile.monthly_quota_copier_bw || 152} lembar` },
+      { Parameter: 'Kuota Fotokopi Color Siklus Ini (Efektif)', Nilai: `${profile.current_usage_copier_color || 0} / ${profile.monthly_quota_copier_color || 38} lembar` },
+      { Parameter: 'Total Pemakaian Siklus', Nilai: `${(Number(profile.current_usage_bw)||0) + (Number(profile.current_usage_color)||0) + (Number(profile.current_usage_copier_bw)||0) + (Number(profile.current_usage_copier_color)||0)} lembar` }
     ];
 
     const jobsData = jobs.map((j, idx) => ({
@@ -2013,7 +2227,7 @@ router.get('/devices/status', async (req, res) => {
 // GET /api/ricoh/executive-summary - Unified accurate KPIs, Daily/Monthly Charts, Dept & Cost Analytics
 router.get('/executive-summary', async (req, res) => {
   try {
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const orgDb = db.getDb ? db.getDb(targetOrg) : db;
     const cycle = getCurrentBillingCycle();
 
@@ -2349,7 +2563,7 @@ router.get('/monthly-stats', async (req, res) => {
 
 router.get('/monthly-logs', async (req, res) => {
   try {
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const orgDb = db.getDb ? db.getDb(targetOrg) : db;
     const cycle = getCurrentBillingCycle();
 
@@ -2410,7 +2624,7 @@ router.get('/custom-range-logs', async (req, res) => {
   try {
     const { start, end } = req.query;
     if (!start || !end) return res.status(400).json({ error: 'Missing start or end date' });
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const orgDb = db.getDb ? db.getDb(targetOrg) : db;
 
     const rows = await orgDb('ricoh_daily_usage as du')
@@ -2452,7 +2666,7 @@ router.get('/custom-range-logs', async (req, res) => {
 // GET /api/ricoh/management-report-data - Flexible data endpoint for Executive Management PDF (Active Cycle / 1-N Months / Custom Date-Time Range)
 router.get('/management-report-data', async (req, res) => {
   try {
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const orgDb = db.getDb ? db.getDb(targetOrg) : db;
     const cycle = getCurrentBillingCycle();
 
@@ -2533,6 +2747,14 @@ router.get('/management-report-data', async (req, res) => {
             department_name: resolvedDeptName,
             user_code: req.user ? (meta?.user_code || userCode || '-') : null,
             status: meta?.status || 'active',
+            base_quota_bw: meta ? (meta.base_quota_bw ?? meta.monthly_quota_bw ?? 0) : 0,
+            base_quota_color: meta ? (meta.base_quota_color ?? meta.monthly_quota_color ?? 0) : 0,
+            base_quota_copier_bw: meta ? (meta.base_quota_copier_bw ?? meta.monthly_quota_copier_bw ?? 0) : 0,
+            base_quota_copier_color: meta ? (meta.base_quota_copier_color ?? meta.monthly_quota_copier_color ?? 0) : 0,
+            extra_quota_bw: meta ? (meta.extra_quota_bw ?? 0) : 0,
+            extra_quota_color: meta ? (meta.extra_quota_color ?? 0) : 0,
+            extra_quota_copier_bw: meta ? (meta.extra_quota_copier_bw ?? 0) : 0,
+            extra_quota_copier_color: meta ? (meta.extra_quota_copier_color ?? 0) : 0,
             monthly_quota_bw: meta ? (meta.monthly_quota_bw ?? 0) : 0,
             monthly_quota_color: meta ? (meta.monthly_quota_color ?? 0) : 0,
             monthly_quota_copier_bw: meta ? (meta.monthly_quota_copier_bw ?? 0) : 0,
@@ -2642,6 +2864,14 @@ router.get('/management-report-data', async (req, res) => {
             department_name: meta?.resolved_dept || r.dept_fallback || 'General',
             user_code: req.user ? (meta?.user_code || r.user_code || '-') : null,
             status: meta?.status || 'active',
+            base_quota_bw: meta ? (meta.base_quota_bw ?? meta.monthly_quota_bw ?? 0) : 0,
+            base_quota_color: meta ? (meta.base_quota_color ?? meta.monthly_quota_color ?? 0) : 0,
+            base_quota_copier_bw: meta ? (meta.base_quota_copier_bw ?? meta.monthly_quota_copier_bw ?? 0) : 0,
+            base_quota_copier_color: meta ? (meta.base_quota_copier_color ?? meta.monthly_quota_copier_color ?? 0) : 0,
+            extra_quota_bw: meta ? (meta.extra_quota_bw ?? 0) : 0,
+            extra_quota_color: meta ? (meta.extra_quota_color ?? 0) : 0,
+            extra_quota_copier_bw: meta ? (meta.extra_quota_copier_bw ?? 0) : 0,
+            extra_quota_copier_color: meta ? (meta.extra_quota_copier_color ?? 0) : 0,
             monthly_quota_bw: meta ? (meta.monthly_quota_bw ?? 0) : 0,
             monthly_quota_color: meta ? (meta.monthly_quota_color ?? 0) : 0,
             monthly_quota_copier_bw: meta ? (meta.monthly_quota_copier_bw ?? 0) : 0,
@@ -2798,6 +3028,17 @@ router.put('/notifications/wa-settings', async (req, res) => {
     if (req.body?.exhaustedOnly !== undefined) {
       await upsertSetting('wa_quota_exhausted_only', Boolean(req.body.exhaustedOnly) ? 'true' : 'false');
     }
+    if (req.body?.enforcementEnabled !== undefined) {
+      await upsertSetting('quota_enforcement_enabled', Boolean(req.body.enforcementEnabled) ? 'true' : 'false');
+      try {
+        const { checkAndEnforceCopierQuotas } = require('../services/ricoh_copier_lock');
+        const targetOrg = req.organization || req.headers['x-organization'] || 'TCF-SG';
+        checkAndEnforceCopierQuotas(targetOrg).catch(() => {});
+      } catch (e) {}
+    }
+    if (req.body?.autoResetOn21st !== undefined) {
+      await upsertSetting('auto_reset_on_21st', Boolean(req.body.autoResetOn21st) ? 'true' : 'false');
+    }
 
     configService.invalidate();
     const updatedCfg = await getWaNotificationConfig();
@@ -2809,7 +3050,7 @@ router.put('/notifications/wa-settings', async (req, res) => {
 
 router.get('/notifications/quota-warnings', async (req, res) => {
   try {
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const devices = await getDeviceQuotaStatuses(targetOrg);
     const warnings = devices.filter(d => d.current_threshold >= 99);
     res.json({
@@ -2824,7 +3065,7 @@ router.get('/notifications/quota-warnings', async (req, res) => {
 
 router.post('/notifications/quota-warnings/dispatch', async (req, res) => {
   try {
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const result = await checkAndDispatchAllQuotaWarnings(targetOrg);
     res.json({ success: true, ...result });
   } catch (err) {
@@ -2834,7 +3075,7 @@ router.post('/notifications/quota-warnings/dispatch', async (req, res) => {
 
 router.post('/notifications/quota-warnings/send-single/:id', async (req, res) => {
   try {
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const isTest = req.query.test === 'true' || req.body?.isTest === true || true; // default true for manual single trigger
     const devices = await getDeviceQuotaStatuses(targetOrg);
     const target = devices.find(d => String(d.id) === String(req.params.id));
@@ -2858,7 +3099,7 @@ router.post('/notifications/quota-warnings/send-single/:id', async (req, res) =>
 // GET /api/ricoh/public-devices - List devices for public search autocomplete
 router.get('/public-devices', async (req, res) => {
   try {
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const orgDb = db.getDb ? db.getDb(targetOrg) : db;
     const devices = await orgDb('ricoh_device_quotas')
       .leftJoin('ricoh_departments', 'ricoh_device_quotas.department_id', 'ricoh_departments.id')
@@ -2884,7 +3125,7 @@ router.get('/public-devices', async (req, res) => {
 router.post('/request-verify', async (req, res) => {
   try {
     const { computer_name, pin, password, organization } = req.body;
-    const targetOrg = organization || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = organization || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const orgDb = db.getDb ? db.getDb(targetOrg) : db;
 
     if (!computer_name || !pin) {
@@ -2944,13 +3185,12 @@ router.post('/request-verify', async (req, res) => {
     const quotaColor = Number(device.monthly_quota_color) || 0;
     const usageColor = Number(device.current_usage_color) || 0;
 
-    const fbCopier = Number(device.monthly_quota_copier) || 0;
-    const quotaCopierBw = device.monthly_quota_copier_bw != null ? Number(device.monthly_quota_copier_bw) : Math.round(fbCopier * 0.8);
-    const quotaCopierColor = device.monthly_quota_copier_color != null ? Number(device.monthly_quota_copier_color) : Math.max(0, fbCopier - quotaCopierBw);
     const usageCopierBw = Number(device.current_usage_copier_bw) || 0;
     const usageCopierColor = Number(device.current_usage_copier_color) || 0;
-    const quotaCopier = quotaCopierBw + quotaCopierColor;
-    const usageCopier = usageCopierBw + usageCopierColor;
+    const totalUsageBw = usageBw + usageCopierBw;
+    const totalUsageColor = usageColor + usageCopierColor;
+    const remainingBw = Math.max(0, quotaBw - totalUsageBw);
+    const remainingColor = Math.max(0, quotaColor - totalUsageColor);
 
     res.json({
       verified: true,
@@ -2962,19 +3202,22 @@ router.post('/request-verify', async (req, res) => {
       user_nik: device.hr_nik || '',
       quota_bw: quotaBw,
       usage_bw: usageBw,
-      remaining_bw: Math.max(0, quotaBw - usageBw),
+      usage_copier_bw: usageCopierBw,
+      total_usage_bw: totalUsageBw,
+      remaining_bw: remainingBw,
       quota_color: quotaColor,
       usage_color: usageColor,
-      remaining_color: Math.max(0, quotaColor - usageColor),
-      quota_copier_bw: quotaCopierBw,
-      usage_copier_bw: usageCopierBw,
-      remaining_copier_bw: Math.max(0, quotaCopierBw - usageCopierBw),
-      quota_copier_color: quotaCopierColor,
       usage_copier_color: usageCopierColor,
-      remaining_copier_color: Math.max(0, quotaCopierColor - usageCopierColor),
-      quota_copier: quotaCopier,
-      usage_copier: usageCopier,
-      remaining_copier: Math.max(0, quotaCopier - usageCopier)
+      total_usage_color: totalUsageColor,
+      remaining_color: remainingColor,
+      // Backward compatibility fields
+      quota_copier_bw: quotaBw,
+      remaining_copier_bw: remainingBw,
+      quota_copier_color: quotaColor,
+      remaining_copier_color: remainingColor,
+      quota_copier: quotaBw + quotaColor,
+      usage_copier: totalUsageBw + totalUsageColor,
+      remaining_copier: remainingBw + remainingColor
     });
   } catch (err) {
     console.error('[RICOH] Verify error:', err);
@@ -3002,7 +3245,7 @@ router.post('/request-submit', async (req, res) => {
       organization
     } = req.body;
 
-    const targetOrg = organization || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = organization || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const orgDb = db.getDb ? db.getDb(targetOrg) : db;
 
     if (!computer_name || !pin || !applicant_name || !reason) {
@@ -3022,9 +3265,11 @@ router.post('/request-submit', async (req, res) => {
     const numColor = Math.max(0, parseInt(amount_color) || 0);
     const numCopierBw = amount_copier_bw !== undefined ? Math.max(0, parseInt(amount_copier_bw) || 0) : Math.max(0, parseInt(amount_copier) || 0);
     const numCopierColor = Math.max(0, parseInt(amount_copier_color) || 0);
-    const numCopierTotal = numCopierBw + numCopierColor;
 
-    if (numBw === 0 && numColor === 0 && numCopierTotal === 0) {
+    const totalBwRequested = numBw + numCopierBw;
+    const totalColorRequested = numColor + numCopierColor;
+
+    if (totalBwRequested === 0 && totalColorRequested === 0) {
       return res.status(400).json({ error: 'Jumlah penambahan kuota minimal harus lebih dari 0 lembar.' });
     }
 
@@ -3040,12 +3285,12 @@ router.post('/request-submit', async (req, res) => {
       applicant_name: applicant_name.trim(),
       applicant_nik: (applicant_nik || '').trim(),
       applicant_phone: (applicant_phone || '').trim(),
-      request_type: request_type || 'BW',
-      amount_bw: numBw,
-      amount_color: numColor,
-      amount_copier: numCopierTotal,
-      amount_copier_bw: numCopierBw,
-      amount_copier_color: numCopierColor,
+      request_type: request_type || (totalColorRequested > 0 ? (totalBwRequested > 0 ? 'BOTH' : 'COLOR') : 'BW'),
+      amount_bw: totalBwRequested,
+      amount_color: totalColorRequested,
+      amount_copier: 0,
+      amount_copier_bw: 0,
+      amount_copier_color: 0,
       reason: reason.trim(),
       status: 'PENDING',
       created_at: new Date(),
@@ -3064,23 +3309,26 @@ router.post('/request-submit', async (req, res) => {
       `🖥️ *Perangkat*: \`${device.computer_name}\` (PIN: \`${pin.trim()}\`)\n` +
       `📱 *No. WhatsApp*: ${applicant_phone || '-'}\n\n` +
       `📊 *Rincian Tambahan Kuota yang Diajukan:*\n` +
-      (numBw > 0 ? `• 📄 Print B/W: *+${numBw} lembar*\n` : '') +
-      (numColor > 0 ? `• 🎨 Print Color: *+${numColor} lembar*\n` : '') +
-      (numCopierBw > 0 ? `• 📋 Copy B/W: *+${numCopierBw} lembar*\n` : '') +
-      (numCopierColor > 0 ? `• 🌈 Copy Color: *+${numCopierColor} lembar*\n` : '') +
-      `\n📝 *Alasan / Keperluan:*\n"${reason.trim()}"\n\n` +
+      (totalBwRequested > 0 ? `• 📄 Kuota B/W (Print & Copy): *+${totalBwRequested} lembar*\n` : '') +
+      (totalColorRequested > 0 ? `• 🎨 Kuota Warna (Print & Copy): *+${totalColorRequested} lembar*\n` : '') +
+      `\n💡 *Catatan:* Kuota berlaku fleksibel (dapat dipakai untuk Print PC maupun Fotokopi di mesin).\n\n` +
+      `📝 *Alasan / Keperluan:*\n"${reason.trim()}"\n\n` +
       `⏳ *Status*: *Menunggu Persetujuan Tim ICT*\n` +
       `Silakan review dan setujui di Menu Manajemen Kuota Ricoh.`;
 
+    const targetGroupJid = targetOrg === 'TCF-KG' ? '120363426511266393@g.us' : '120363430673682816@g.us';
     for (const port of waPorts) {
       try {
         await axios.post(`http://127.0.0.1:${port}/send-message`, {
-          to: 'GROUP:Tehnisi Helpdesk TCFSG',
+          to: targetGroupJid,
           message: helpdeskMsg,
           shouldLog: false
-        }, { timeout: 4000 });
+        }, { timeout: 12000 });
+        console.log(`[RICOH_WA] Sent request alert to helpdesk group via port ${port}`);
         break;
-      } catch (e) {}
+      } catch (e) {
+        console.warn(`[RICOH_WA] Failed to send via port ${port}:`, e.message);
+      }
     }
 
     // Also send WA confirmation to applicant if phone number provided
@@ -3093,11 +3341,9 @@ router.post('/request-submit', async (req, res) => {
         const userMsg = 
           `Halo *${applicant_name.trim()}*,\n\n` +
           `Pengajuan penambahan kuota Ricoh Anda untuk perangkat *${device.computer_name}* telah diterima oleh sistem dan sedang menunggu persetujuan Tim ICT.\n\n` +
-          `Rincian Pengajuan:\n` +
-          (numBw > 0 ? `• Print B/W: +${numBw} lembar\n` : '') +
-          (numColor > 0 ? `• Print Color: +${numColor} lembar\n` : '') +
-          (numCopierBw > 0 ? `• Copy B/W: +${numCopierBw} lembar\n` : '') +
-          (numCopierColor > 0 ? `• Copy Color: +${numCopierColor} lembar\n` : '') +
+          `Rincian Pengajuan (Kuota Gabungan Print & Fotokopi):\n` +
+          (totalBwRequested > 0 ? `• Kuota B/W: +${totalBwRequested} lembar\n` : '') +
+          (totalColorRequested > 0 ? `• Kuota Warna: +${totalColorRequested} lembar\n` : '') +
           `\nAnda akan menerima notifikasi WhatsApp otomatis saat pengajuan telah disetujui. Terima kasih!`;
 
         for (const port of waPorts) {
@@ -3106,7 +3352,7 @@ router.post('/request-submit', async (req, res) => {
               to: cleanPhone,
               message: userMsg,
               shouldLog: false
-            }, { timeout: 4000 });
+            }, { timeout: 12000 });
             break;
           } catch (e) {}
         }
@@ -3127,7 +3373,7 @@ router.post('/request-submit', async (req, res) => {
 // GET /api/ricoh/my-requests - Get quota requests for the current user/device
 router.get('/my-requests', async (req, res) => {
   try {
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const orgDb = db.getDb ? db.getDb(targetOrg) : db;
     const { device_name, applicant_nik, applicant_name } = req.query;
 
@@ -3162,7 +3408,7 @@ router.get('/my-requests', async (req, res) => {
 // GET /api/ricoh/quota-requests - List Quota Requests for ICT Management
 router.get('/quota-requests', async (req, res) => {
   try {
-    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.query.org || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const orgDb = db.getDb ? db.getDb(targetOrg) : db;
     const { status } = req.query;
 
@@ -3181,7 +3427,7 @@ router.get('/quota-requests', async (req, res) => {
 // POST /api/ricoh/quota-requests/:id/approve - Approve Request
 router.post('/quota-requests/:id/approve', async (req, res) => {
   try {
-    const targetOrg = req.body.organization || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.body.organization || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const orgDb = db.getDb ? db.getDb(targetOrg) : db;
     const requestId = req.params.id;
     const { admin_notes, approved_by } = req.body;
@@ -3194,23 +3440,55 @@ router.post('/quota-requests/:id/approve', async (req, res) => {
 
     const adminName = approved_by || req.user?.name || 'ICT Admin';
 
-    // 1. Update ricoh_device_quotas
+    // 1. Update ricoh_device_quotas: add approved request to extra_quota_* (Penambahan Kuota), NOT base_quota_* (Kuota Utama / Baku)!
     const device = await orgDb('ricoh_device_quotas').where('id', request.device_id).first();
+    const addBw = Number(request.amount_bw) || 0;
+    const addColor = Number(request.amount_color) || 0;
     const addCpyBw = request.amount_copier_bw != null ? Number(request.amount_copier_bw) : (Number(request.amount_copier) || 0);
     const addCpyColor = Number(request.amount_copier_color) || 0;
     if (device) {
-      const curCpyBw = device.monthly_quota_copier_bw != null ? Number(device.monthly_quota_copier_bw) : Math.round((Number(device.monthly_quota_copier) || 200) * 0.8);
-      const curCpyCol = device.monthly_quota_copier_color != null ? Number(device.monthly_quota_copier_color) : Math.max(0, (Number(device.monthly_quota_copier) || 200) - curCpyBw);
-      const nextCpyBw = curCpyBw + addCpyBw;
-      const nextCpyCol = curCpyCol + addCpyColor;
+      const baseBw = device.base_quota_bw != null ? Number(device.base_quota_bw) : (Number(device.monthly_quota_bw) || 0);
+      const baseCol = device.base_quota_color != null ? Number(device.base_quota_color) : (Number(device.monthly_quota_color) || 0);
+      const curCpyBw = device.monthly_quota_copier_bw != null ? Number(device.monthly_quota_copier_bw) : Math.round((Number(device.monthly_quota_copier) || 190) * 0.8);
+      const curCpyCol = device.monthly_quota_copier_color != null ? Number(device.monthly_quota_copier_color) : Math.max(0, (Number(device.monthly_quota_copier) || 190) - curCpyBw);
+      const baseCbw = device.base_quota_copier_bw != null ? Number(device.base_quota_copier_bw) : curCpyBw;
+      const baseCcol = device.base_quota_copier_color != null ? Number(device.base_quota_copier_color) : curCpyCol;
+
+      const nextExtraBw = (Number(device.extra_quota_bw) || 0) + addBw;
+      const nextExtraCol = (Number(device.extra_quota_color) || 0) + addColor;
+      const nextExtraCbw = (Number(device.extra_quota_copier_bw) || 0) + addCpyBw;
+      const nextExtraCcol = (Number(device.extra_quota_copier_color) || 0) + addCpyColor;
+
+      const effBw = Math.max(0, baseBw + nextExtraBw);
+      const effCol = Math.max(0, baseCol + nextExtraCol);
+      const effCbw = Math.max(0, baseCbw + nextExtraCbw);
+      const effCcol = Math.max(0, baseCcol + nextExtraCcol);
+
+      const noteLine = `[REQ#${requestId}] +${addBw} BW, +${addColor} Col, +${addCpyBw} CopyBW, +${addCpyColor} CopyCol (${request.reason || 'Approved'})`;
+      const combinedNotes = device.quota_adjustment_notes ? `${device.quota_adjustment_notes} | ${noteLine}` : noteLine;
+
       await orgDb('ricoh_device_quotas').where('id', device.id).update({
-        monthly_quota_bw: (Number(device.monthly_quota_bw) || 0) + (Number(request.amount_bw) || 0),
-        monthly_quota_color: (Number(device.monthly_quota_color) || 0) + (Number(request.amount_color) || 0),
-        monthly_quota_copier_bw: nextCpyBw,
-        monthly_quota_copier_color: nextCpyCol,
-        monthly_quota_copier: nextCpyBw + nextCpyCol,
+        base_quota_bw: baseBw,
+        base_quota_color: baseCol,
+        base_quota_copier_bw: baseCbw,
+        base_quota_copier_color: baseCcol,
+        extra_quota_bw: nextExtraBw,
+        extra_quota_color: nextExtraCol,
+        extra_quota_copier_bw: nextExtraCbw,
+        extra_quota_copier_color: nextExtraCcol,
+        quota_adjustment_notes: combinedNotes,
+        monthly_quota_bw: effBw,
+        monthly_quota_color: effCol,
+        monthly_quota: effBw + effCol,
+        monthly_quota_copier_bw: effCbw,
+        monthly_quota_copier_color: effCcol,
+        monthly_quota_copier: effCbw + effCcol,
         status: 'active'
       });
+
+      try {
+        await orgDb('ricoh_quota_notifications').where('device_id', device.id).del();
+      } catch (e) {}
 
       try {
         const { checkAndEnforceCopierQuotas } = require('../services/ricoh_copier_lock');
@@ -3226,6 +3504,26 @@ router.post('/quota-requests/:id/approve', async (req, res) => {
       admin_notes: admin_notes || null,
       updated_at: new Date()
     });
+
+    try {
+      await orgDb('ricoh_quota_history').insert({
+        device_id: device?.id || request.device_id,
+        computer_name: device?.computer_name || request.computer_name,
+        user_name: request.applicant_name,
+        department_name: request.department_name,
+        action_type: 'REQUEST_APPROVED',
+        amount_total: addBw + addColor + addCpyBw + addCpyColor,
+        amount_bw: addBw,
+        amount_color: addColor,
+        amount_copier_bw: addCpyBw,
+        amount_copier_color: addCpyColor,
+        reason: request.reason ? `[Pengajuan Mandiri] ${request.reason}` : 'Pengajuan Kuota Disetujui',
+        actor: adminName,
+        created_at: new Date()
+      });
+    } catch (e) {
+      console.warn('[RICOH_QUOTA_HISTORY] Log error:', e.message);
+    }
 
     // 3. Dispatch WhatsApp Notification to Applicant
     if (request.applicant_phone) {
@@ -3271,7 +3569,7 @@ router.post('/quota-requests/:id/approve', async (req, res) => {
 // POST /api/ricoh/quota-requests/:id/reject - Reject Request
 router.post('/quota-requests/:id/reject', async (req, res) => {
   try {
-    const targetOrg = req.body.organization || req.headers['x-organization'] || req.organization || (process.env.PLANT_CODE || 'TCF-KG');
+    const targetOrg = req.body.organization || req.headers['x-organization'] || req.organization || 'TCF-SG';
     const orgDb = db.getDb ? db.getDb(targetOrg) : db;
     const requestId = req.params.id;
     const { admin_notes, approved_by } = req.body;

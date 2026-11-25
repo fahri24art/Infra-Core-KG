@@ -237,12 +237,12 @@ export default function SupportCenter() {
         }
     };
 
-    const handlePresetQuota = (type, bw, col, copBw, copCol = 0) => {
+    const handlePresetQuota = (type, bw, col = 0) => {
         setQuotaType(type);
         setAmountBw(bw);
         setAmountColor(col);
-        setAmountCopierBw(copBw);
-        setAmountCopierColor(copCol);
+        setAmountCopierBw(0);
+        setAmountCopierColor(0);
     };
 
     const handleSubmitQuota = async (e) => {
@@ -264,6 +264,12 @@ export default function SupportCenter() {
             return;
         }
 
+        const totalReq = (Number(amountBw) || 0) + (Number(amountColor) || 0);
+        if (totalReq <= 0) {
+            setQuotaErrorMsg('Jumlah tambahan kuota minimal harus lebih dari 0 lembar.');
+            return;
+        }
+
         try {
             setSubmittingQuota(true);
             const payload = {
@@ -276,9 +282,9 @@ export default function SupportCenter() {
                 request_type: quotaType,
                 amount_bw: Number(amountBw) || 0,
                 amount_color: Number(amountColor) || 0,
-                amount_copier_bw: Number(amountCopierBw) || 0,
-                amount_copier_color: Number(amountCopierColor) || 0,
-                amount_copier: (Number(amountCopierBw) || 0) + (Number(amountCopierColor) || 0),
+                amount_copier_bw: 0,
+                amount_copier_color: 0,
+                amount_copier: 0,
                 reason: quotaReason.trim()
             };
 
@@ -535,17 +541,17 @@ export default function SupportCenter() {
                                             <h3 className="font-black text-slate-900 text-base">Kuota Ricoh</h3>
                                             <div className="mt-2 space-y-1 text-xs">
                                                 <div className="flex justify-between text-slate-600 font-semibold">
-                                                    <span>Sisa B/W:</span>
+                                                    <span>Sisa B/W (Print & Copy):</span>
                                                     <span className="font-bold text-slate-900">
-                                                        {activeQuotaAsset?.ricoh_quota_id ? Math.max(0, (activeQuotaAsset.monthly_quota_bw || 0) - (activeQuotaAsset.current_usage_bw || 0)) : '-'} lbr
+                                                        {activeQuotaAsset?.ricoh_quota_id ? Math.max(0, (activeQuotaAsset.monthly_quota_bw || 0) - ((activeQuotaAsset.current_usage_bw || 0) + (activeQuotaAsset.current_usage_copier_bw || 0))) : '-'} lbr
                                                     </span>
                                                 </div>
                                                 <div className="flex justify-between text-slate-600 font-semibold">
-                                                    <span>Sisa Copy B/W / Color:</span>
+                                                    <span>Sisa Warna (Print & Copy):</span>
                                                     <span className="font-bold text-slate-900">
                                                         {activeQuotaAsset?.ricoh_quota_id
-                                                            ? `${Math.max(0, (activeQuotaAsset.monthly_quota_copier_bw ?? activeQuotaAsset.monthly_quota_copier ?? 0) - (activeQuotaAsset.current_usage_copier_bw || 0))} / ${Math.max(0, (activeQuotaAsset.monthly_quota_copier_color ?? 0) - (activeQuotaAsset.current_usage_copier_color || 0))}`
-                                                            : '-'} lbr
+                                                            ? `${Math.max(0, (activeQuotaAsset.monthly_quota_color || 0) - ((activeQuotaAsset.current_usage_color || 0) + (activeQuotaAsset.current_usage_copier_color || 0)))} lbr`
+                                                            : '-'}
                                                     </span>
                                                 </div>
                                             </div>
@@ -1191,113 +1197,92 @@ export default function SupportCenter() {
                                             <span className="text-xs font-bold text-slate-400">Reset tiap tgl 21</span>
                                         </div>
 
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                                            {/* Print B/W */}
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                            {/* Pool 1: Hitam Putih (B/W - Print & Copy) */}
                                             {(() => {
                                                 const qBw = Number(activeQuotaAsset?.monthly_quota_bw) || 0;
-                                                const uBw = Number(activeQuotaAsset?.current_usage_bw) || 0;
-                                                const remBw = Math.max(0, qBw - uBw);
-                                                const pctBw = qBw > 0 ? Math.min(100, (uBw / qBw) * 100) : 0;
+                                                const uPrtBw = Number(activeQuotaAsset?.current_usage_bw) || 0;
+                                                const uCopBw = Number(activeQuotaAsset?.current_usage_copier_bw) || 0;
+                                                const totalUseBw = uPrtBw + uCopBw;
+                                                const remBw = Math.max(0, qBw - totalUseBw);
+                                                const pctBw = qBw > 0 ? Math.min(100, (totalUseBw / qBw) * 100) : (totalUseBw > 0 ? 100 : 0);
+                                                const isExceeded = remBw <= 0;
+                                                const isWarning = remBw <= 10 && !isExceeded;
+
                                                 return (
-                                                    <div className="p-4 rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-50 to-slate-100/50">
+                                                    <div className={`p-4 rounded-2xl border transition-all ${isExceeded ? 'border-rose-300 bg-rose-50/50' : isWarning ? 'border-amber-300 bg-amber-50/50' : 'border-slate-200 bg-gradient-to-br from-slate-50 to-slate-100/50'}`}>
                                                         <div className="flex justify-between items-center mb-1">
-                                                            <span className="text-xs font-black text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                                                                📄 Print B/W
-                                                            </span>
-                                                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${remBw <= 10 ? 'bg-rose-100 text-rose-700' : 'bg-slate-200 text-slate-700'}`}>
-                                                                {remBw <= 10 ? 'Menipis' : 'Aktif'}
+                                                            <div className="flex items-center gap-2">
+                                                                <span className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                                                                    📄 Hitam Putih (B/W)
+                                                                </span>
+                                                                <span className="text-[10px] bg-slate-200/80 text-slate-700 font-bold px-2 py-0.5 rounded-full">
+                                                                    Print & Copy
+                                                                </span>
+                                                            </div>
+                                                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${isExceeded ? 'bg-rose-100 text-rose-700 border border-rose-200' : isWarning ? 'bg-amber-100 text-amber-700 border border-amber-200' : 'bg-blue-100 text-blue-700 border border-blue-200'}`}>
+                                                                {isExceeded ? 'Habis (Terkunci)' : isWarning ? `${remBw} Sisa (Menipis)` : 'Aktif Normal'}
                                                             </span>
                                                         </div>
-                                                        <div className="text-2xl font-black text-slate-900 mt-1">
-                                                            {remBw} <span className="text-xs font-bold text-slate-400 font-normal">lembar sisa</span>
+                                                        <div className="flex items-baseline justify-between mt-2">
+                                                            <div className="text-2xl font-black text-slate-900">
+                                                                {remBw} <span className="text-xs font-bold text-slate-400 font-normal">lembar sisa</span>
+                                                            </div>
+                                                            <div className="text-right text-xs text-slate-500">
+                                                                Terpakai: <span className="font-bold text-slate-800">{totalUseBw}</span> / {qBw} lbr
+                                                            </div>
                                                         </div>
-                                                        <p className="text-[11px] text-slate-500 mt-0.5">Pemakaian: {uBw} / {qBw} lbr</p>
-                                                        <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden mt-3">
-                                                            <div className={`h-full ${pctBw >= 90 ? 'bg-rose-500' : pctBw >= 70 ? 'bg-amber-500' : 'bg-slate-700'}`} style={{ width: `${pctBw}%` }}></div>
+                                                        <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden mt-2.5">
+                                                            <div className={`h-full transition-all duration-500 ${isExceeded ? 'bg-rose-500' : isWarning ? 'bg-amber-500' : 'bg-slate-800'}`} style={{ width: `${pctBw}%` }}></div>
+                                                        </div>
+                                                        <div className="mt-2.5 pt-2 border-t border-slate-200/60 flex items-center justify-between text-[11px] text-slate-600">
+                                                            <span>🖨️ Print: <strong>{uPrtBw}</strong> lbr</span>
+                                                            <span>📑 Fotokopi: <strong>{uCopBw}</strong> lbr</span>
                                                         </div>
                                                     </div>
                                                 );
                                             })()}
 
-                                            {/* Print Color */}
+                                            {/* Pool 2: Warna (Color - Print & Copy) */}
                                             {(() => {
                                                 const qCol = Number(activeQuotaAsset?.monthly_quota_color) || 0;
-                                                const uCol = Number(activeQuotaAsset?.current_usage_color) || 0;
-                                                const remCol = Math.max(0, qCol - uCol);
-                                                const pctCol = qCol > 0 ? Math.min(100, (uCol / qCol) * 100) : 0;
-                                                return (
-                                                    <div className="p-4 rounded-2xl border border-purple-200 bg-gradient-to-br from-purple-50/50 to-indigo-50/30">
-                                                        <div className="flex justify-between items-center mb-1">
-                                                            <span className="text-xs font-black text-purple-900 uppercase tracking-wider flex items-center gap-1.5">
-                                                                🎨 Print Warna
-                                                            </span>
-                                                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${remCol <= 5 ? 'bg-rose-100 text-rose-700' : 'bg-purple-100 text-purple-700'}`}>
-                                                                {remCol <= 5 ? 'Menipis' : 'Aktif'}
-                                                            </span>
-                                                        </div>
-                                                        <div className="text-2xl font-black text-slate-900 mt-1">
-                                                            {remCol} <span className="text-xs font-bold text-slate-400 font-normal">lembar sisa</span>
-                                                        </div>
-                                                        <p className="text-[11px] text-slate-500 mt-0.5">Pemakaian: {uCol} / {qCol} lbr</p>
-                                                        <div className="w-full bg-purple-100 h-2 rounded-full overflow-hidden mt-3">
-                                                            <div className={`h-full ${pctCol >= 90 ? 'bg-rose-500' : 'bg-purple-600'}`} style={{ width: `${pctCol}%` }}></div>
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })()}
-
-                                            {/* Copy B/W */}
-                                            {(() => {
-                                                const fb = Number(activeQuotaAsset?.monthly_quota_copier) || 0;
-                                                const qCopBw = activeQuotaAsset?.monthly_quota_copier_bw != null ? Number(activeQuotaAsset.monthly_quota_copier_bw) : Math.round(fb * 0.8);
-                                                const uCopBw = Number(activeQuotaAsset?.current_usage_copier_bw) || 0;
-                                                const remCopBw = Math.max(0, qCopBw - uCopBw);
-                                                const pctCopBw = qCopBw > 0 ? Math.min(100, (uCopBw / qCopBw) * 100) : 0;
-                                                return (
-                                                    <div className="p-4 rounded-2xl border border-blue-200 bg-gradient-to-br from-blue-50/50 to-indigo-50/30">
-                                                        <div className="flex justify-between items-center mb-1">
-                                                            <span className="text-xs font-black text-blue-900 uppercase tracking-wider flex items-center gap-1.5">
-                                                                📑 Copy B/W
-                                                            </span>
-                                                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${remCopBw <= 5 ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-blue-700'}`}>
-                                                                {remCopBw <= 5 ? 'Menipis' : 'Aktif'}
-                                                            </span>
-                                                        </div>
-                                                        <div className="text-2xl font-black text-slate-900 mt-1">
-                                                            {remCopBw} <span className="text-xs font-bold text-slate-400 font-normal">lembar sisa</span>
-                                                        </div>
-                                                        <p className="text-[11px] text-slate-500 mt-0.5">Pemakaian: {uCopBw} / {qCopBw} lbr</p>
-                                                        <div className="w-full bg-blue-100 h-2 rounded-full overflow-hidden mt-3">
-                                                            <div className={`h-full ${pctCopBw >= 90 ? 'bg-rose-500' : 'bg-blue-600'}`} style={{ width: `${pctCopBw}%` }}></div>
-                                                        </div>
-                                                    </div>
-                                                );
-                                            })()}
-
-                                            {/* Copy Color */}
-                                            {(() => {
-                                                const fb = Number(activeQuotaAsset?.monthly_quota_copier) || 0;
-                                                const bwDef = activeQuotaAsset?.monthly_quota_copier_bw != null ? Number(activeQuotaAsset.monthly_quota_copier_bw) : Math.round(fb * 0.8);
-                                                const qCopCol = activeQuotaAsset?.monthly_quota_copier_color != null ? Number(activeQuotaAsset.monthly_quota_copier_color) : Math.max(0, fb - bwDef);
+                                                const uPrtCol = Number(activeQuotaAsset?.current_usage_color) || 0;
                                                 const uCopCol = Number(activeQuotaAsset?.current_usage_copier_color) || 0;
-                                                const remCopCol = Math.max(0, qCopCol - uCopCol);
-                                                const pctCopCol = qCopCol > 0 ? Math.min(100, (uCopCol / qCopCol) * 100) : 0;
+                                                const totalUseCol = uPrtCol + uCopCol;
+                                                const remCol = Math.max(0, qCol - totalUseCol);
+                                                const pctCol = qCol > 0 ? Math.min(100, (totalUseCol / qCol) * 100) : (totalUseCol > 0 ? 100 : 0);
+                                                const isExceeded = remCol <= 0;
+                                                const isWarning = remCol <= 5 && !isExceeded;
+
                                                 return (
-                                                    <div className="p-4 rounded-2xl border border-cyan-200 bg-gradient-to-br from-cyan-50/50 to-teal-50/30">
+                                                    <div className={`p-4 rounded-2xl border transition-all ${isExceeded ? 'border-rose-300 bg-rose-50/50' : isWarning ? 'border-amber-300 bg-amber-50/50' : 'border-purple-200 bg-gradient-to-br from-purple-50/50 to-indigo-50/30'}`}>
                                                         <div className="flex justify-between items-center mb-1">
-                                                            <span className="text-xs font-black text-cyan-900 uppercase tracking-wider flex items-center gap-1.5">
-                                                                🌈 Copy Color
-                                                            </span>
-                                                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${remCopCol <= 5 ? 'bg-rose-100 text-rose-700' : 'bg-cyan-100 text-cyan-700'}`}>
-                                                                {remCopCol <= 5 ? 'Menipis' : 'Aktif'}
+                                                            <div className="flex items-center gap-2">
+                                                                <span className="text-xs font-black text-purple-900 uppercase tracking-wider flex items-center gap-1.5">
+                                                                    🎨 Warna (Color)
+                                                                </span>
+                                                                <span className="text-[10px] bg-purple-100 text-purple-700 font-bold px-2 py-0.5 rounded-full">
+                                                                    Print & Copy
+                                                                </span>
+                                                            </div>
+                                                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${isExceeded ? 'bg-rose-100 text-rose-700 border border-rose-200' : isWarning ? 'bg-amber-100 text-amber-700 border border-amber-200' : 'bg-purple-100 text-purple-700 border border-purple-200'}`}>
+                                                                {isExceeded ? 'Habis (Terkunci)' : isWarning ? `${remCol} Sisa (Menipis)` : 'Aktif Normal'}
                                                             </span>
                                                         </div>
-                                                        <div className="text-2xl font-black text-slate-900 mt-1">
-                                                            {remCopCol} <span className="text-xs font-bold text-slate-400 font-normal">lembar sisa</span>
+                                                        <div className="flex items-baseline justify-between mt-2">
+                                                            <div className="text-2xl font-black text-slate-900">
+                                                                {remCol} <span className="text-xs font-bold text-slate-400 font-normal">lembar sisa</span>
+                                                            </div>
+                                                            <div className="text-right text-xs text-slate-500">
+                                                                Terpakai: <span className="font-bold text-purple-900">{totalUseCol}</span> / {qCol} lbr
+                                                            </div>
                                                         </div>
-                                                        <p className="text-[11px] text-slate-500 mt-0.5">Pemakaian: {uCopCol} / {qCopCol} lbr</p>
-                                                        <div className="w-full bg-cyan-100 h-2 rounded-full overflow-hidden mt-3">
-                                                            <div className={`h-full ${pctCopCol >= 90 ? 'bg-rose-500' : 'bg-cyan-600'}`} style={{ width: `${pctCopCol}%` }}></div>
+                                                        <div className="w-full bg-purple-100 h-2 rounded-full overflow-hidden mt-2.5">
+                                                            <div className={`h-full transition-all duration-500 ${isExceeded ? 'bg-rose-500' : isWarning ? 'bg-amber-500' : 'bg-purple-600'}`} style={{ width: `${pctCol}%` }}></div>
+                                                        </div>
+                                                        <div className="mt-2.5 pt-2 border-t border-purple-200/60 flex items-center justify-between text-[11px] text-purple-900">
+                                                            <span>🎨 Print: <strong>{uPrtCol}</strong> lbr</span>
+                                                            <span>🌈 Fotokopi: <strong>{uCopCol}</strong> lbr</span>
                                                         </div>
                                                     </div>
                                                 );
@@ -1334,24 +1319,29 @@ export default function SupportCenter() {
                                             </div>
                                         </div>
 
-                                        {/* Quota Preset Buttons */}
+                                        {/* Quota Preset Buttons (Unified 2-Pool) */}
                                         <div className="space-y-2">
-                                            <label className="text-xs font-bold text-slate-700 block">Pilih Jumlah Tambahan Kuota:</label>
+                                            <div className="flex items-center justify-between">
+                                                <label className="text-xs font-bold text-slate-700 block">Pilih Jumlah Tambahan Kuota:</label>
+                                                <span className="text-[10px] text-purple-600 bg-purple-50 px-2 py-0.5 rounded-full font-bold">
+                                                    Berlaku untuk Print & Fotokopi
+                                                </span>
+                                            </div>
                                             <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
                                                 {[
-                                                    { label: '+25 B/W', sub: 'Print B/W', type: 'BW', bw: 25, col: 0, copBw: 0, copCol: 0 },
-                                                    { label: '+50 B/W', sub: 'Rekomendasi', type: 'BW', bw: 50, col: 0, copBw: 0, copCol: 0 },
-                                                    { label: '+100 B/W', sub: 'Beban Berat', type: 'BW', bw: 100, col: 0, copBw: 0, copCol: 0 },
-                                                    { label: '+50 Copy B/W', sub: 'Fotokopi B/W', type: 'COPIER_BW', bw: 0, col: 0, copBw: 50, copCol: 0 },
-                                                    { label: '+25 Copy Color', sub: 'Fotokopi Warna', type: 'COPIER_COLOR', bw: 0, col: 0, copBw: 0, copCol: 25 },
-                                                    { label: '⚙️ Custom', sub: 'Atur Bebas', type: 'CUSTOM', bw: amountBw, col: amountColor, copBw: amountCopierBw, copCol: amountCopierColor }
+                                                    { label: '+25 B/W', sub: 'Hitam Putih', type: 'BW', bw: 25, col: 0 },
+                                                    { label: '+50 B/W', sub: 'Rekomendasi', type: 'BW', bw: 50, col: 0 },
+                                                    { label: '+100 B/W', sub: 'Beban Berat', type: 'BW', bw: 100, col: 0 },
+                                                    { label: '+20 Warna', sub: 'Warna (Color)', type: 'COLOR', bw: 0, col: 20 },
+                                                    { label: '+50 BW & +20 Col', sub: 'Kombinasi', type: 'BOTH', bw: 50, col: 20 },
+                                                    { label: '⚙️ Custom', sub: 'Atur Bebas', type: 'CUSTOM', bw: amountBw, col: amountColor }
                                                 ].map((p, idx) => {
                                                     const isSelected = quotaType === p.type && (p.type !== 'BW' || amountBw === p.bw);
                                                     return (
                                                         <button
                                                             key={idx}
                                                             type="button"
-                                                            onClick={() => handlePresetQuota(p.type, p.bw, p.col, p.copBw, p.copCol)}
+                                                            onClick={() => handlePresetQuota(p.type, p.bw, p.col)}
                                                             className={`p-3 rounded-2xl border text-center transition-all cursor-pointer ${isSelected ? 'border-purple-600 bg-purple-50 text-purple-900 shadow-sm ring-2 ring-purple-500/20 font-black' : 'border-slate-200 hover:border-slate-300 bg-white text-slate-700 font-semibold'}`}
                                                         >
                                                             <div className="text-xs sm:text-sm">{p.label}</div>
@@ -1363,9 +1353,9 @@ export default function SupportCenter() {
 
                                             {/* Custom inputs if CUSTOM selected */}
                                             {quotaType === 'CUSTOM' && (
-                                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 bg-purple-50/50 rounded-2xl border border-purple-100 mt-3">
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 bg-purple-50/50 rounded-2xl border border-purple-100 mt-3">
                                                     <div>
-                                                        <label className="text-[11px] font-bold text-slate-600 block mb-1">Print B/W (lbr)</label>
+                                                        <label className="text-[11px] font-bold text-slate-700 block mb-1">Hitam Putih / B&W (Print & Fotokopi)</label>
                                                         <input 
                                                             type="number" 
                                                             min="0" 
@@ -1375,32 +1365,12 @@ export default function SupportCenter() {
                                                         />
                                                     </div>
                                                     <div>
-                                                        <label className="text-[11px] font-bold text-slate-600 block mb-1">Print Color (lbr)</label>
+                                                        <label className="text-[11px] font-bold text-purple-900 block mb-1">Warna / Color (Print & Fotokopi)</label>
                                                         <input 
                                                             type="number" 
                                                             min="0" 
                                                             value={amountColor} 
                                                             onChange={(e) => setAmountColor(Math.max(0, parseInt(e.target.value) || 0))} 
-                                                            className="w-full h-10 px-3 bg-white border border-purple-200 rounded-xl font-bold text-sm"
-                                                        />
-                                                    </div>
-                                                    <div>
-                                                        <label className="text-[11px] font-bold text-slate-600 block mb-1">Copy B/W (lbr)</label>
-                                                        <input 
-                                                            type="number" 
-                                                            min="0" 
-                                                            value={amountCopierBw} 
-                                                            onChange={(e) => setAmountCopierBw(Math.max(0, parseInt(e.target.value) || 0))} 
-                                                            className="w-full h-10 px-3 bg-white border border-purple-200 rounded-xl font-bold text-sm"
-                                                        />
-                                                    </div>
-                                                    <div>
-                                                        <label className="text-[11px] font-bold text-slate-600 block mb-1">Copy Color (lbr)</label>
-                                                        <input 
-                                                            type="number" 
-                                                            min="0" 
-                                                            value={amountCopierColor} 
-                                                            onChange={(e) => setAmountCopierColor(Math.max(0, parseInt(e.target.value) || 0))} 
                                                             className="w-full h-10 px-3 bg-white border border-purple-200 rounded-xl font-bold text-sm"
                                                         />
                                                     </div>

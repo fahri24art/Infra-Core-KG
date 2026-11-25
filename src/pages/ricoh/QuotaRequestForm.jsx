@@ -25,12 +25,10 @@ export default function QuotaRequestForm() {
   const [filteredDevices, setFilteredDevices] = useState([]);
   const [showDeviceDropdown, setShowDeviceDropdown] = useState(false);
 
-  // Step 2: Request Form State
-  const [requestType, setRequestType] = useState('BW'); // 'BW' | 'COLOR' | 'COPIER_BW' | 'COPIER_COLOR' | 'CUSTOM'
+  // Step 2: Request Form State (Unified 2-Pool: B/W & Color)
+  const [requestType, setRequestType] = useState('BW'); // 'BW' | 'COLOR' | 'BOTH' | 'CUSTOM'
   const [amountBw, setAmountBw] = useState(50);
   const [amountColor, setAmountColor] = useState(0);
-  const [amountCopierBw, setAmountCopierBw] = useState(0);
-  const [amountCopierColor, setAmountCopierColor] = useState(0);
   const [reason, setReason] = useState('');
   const [phone, setPhone] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -64,12 +62,10 @@ export default function QuotaRequestForm() {
   }, [computerName, allDevices, verifiedData]);
 
   // Quick preset handler
-  const handlePresetSelect = (type, bw, col, copBw, copCol = 0) => {
+  const handlePresetSelect = (type, bw, col = 0) => {
     setRequestType(type);
     setAmountBw(bw);
     setAmountColor(col);
-    setAmountCopierBw(copBw);
-    setAmountCopierColor(copCol);
   };
 
   // Perform device & PIN verification
@@ -97,15 +93,15 @@ export default function QuotaRequestForm() {
       if (res.data && res.data.verified) {
         setVerifiedData(res.data);
         setPhone(res.data.user_phone || '');
-        // Default request: if BW exhausted, default to +50 BW, if copier exhausted, +30 copier
-        if (res.data.remaining_bw <= 5) {
-          handlePresetSelect('BW', 50, 0, 0, 0);
-        } else if ((res.data.remaining_copier_bw ?? res.data.remaining_copier) <= 5) {
-          handlePresetSelect('COPIER_BW', 0, 0, 30, 0);
-        } else if ((res.data.remaining_copier_color ?? 999) <= 5) {
-          handlePresetSelect('COPIER_COLOR', 0, 0, 0, 20);
+        // Default request based on remaining quota:
+        if (res.data.remaining_bw <= 5 && res.data.remaining_color <= 5) {
+          handlePresetSelect('BOTH', 50, 20);
+        } else if (res.data.remaining_bw <= 5) {
+          handlePresetSelect('BW', 50, 0);
+        } else if (res.data.remaining_color <= 5) {
+          handlePresetSelect('COLOR', 0, 20);
         } else {
-          handlePresetSelect('BW', 50, 0, 0, 0);
+          handlePresetSelect('BW', 50, 0);
         }
       } else {
         setVerifyError('Verifikasi gagal. Periksa kembali nama komputer dan PIN Ricoh Anda.');
@@ -126,7 +122,7 @@ export default function QuotaRequestForm() {
       return;
     }
 
-    const totalRequested = (Number(amountBw) || 0) + (Number(amountColor) || 0) + (Number(amountCopierBw) || 0) + (Number(amountCopierColor) || 0);
+    const totalRequested = (Number(amountBw) || 0) + (Number(amountColor) || 0);
     if (totalRequested <= 0) {
       setSubmitError('Jumlah tambahan kuota minimal harus lebih dari 0 lembar.');
       return;
@@ -146,9 +142,9 @@ export default function QuotaRequestForm() {
         request_type: requestType,
         amount_bw: Number(amountBw) || 0,
         amount_color: Number(amountColor) || 0,
-        amount_copier_bw: Number(amountCopierBw) || 0,
-        amount_copier_color: Number(amountCopierColor) || 0,
-        amount_copier: (Number(amountCopierBw) || 0) + (Number(amountCopierColor) || 0),
+        amount_copier_bw: 0,
+        amount_copier_color: 0,
+        amount_copier: 0,
         reason: reason.trim()
       };
 
@@ -233,10 +229,8 @@ export default function QuotaRequestForm() {
               <div className="flex justify-between items-center py-1 border-b border-slate-800/60">
                 <span className="text-slate-400">Tambahan Diajukan</span>
                 <div className="font-bold text-emerald-400 text-right space-y-0.5">
-                  {submittedResult.amount_bw > 0 && <div>+ {submittedResult.amount_bw} lembar (Print B/W)</div>}
-                  {submittedResult.amount_color > 0 && <div>+ {submittedResult.amount_color} lembar (Print Color)</div>}
-                  {submittedResult.amount_copier_bw > 0 && <div>+ {submittedResult.amount_copier_bw} lembar (Copy B/W)</div>}
-                  {submittedResult.amount_copier_color > 0 && <div>+ {submittedResult.amount_copier_color} lembar (Copy Color)</div>}
+                  {submittedResult.amount_bw > 0 && <div>+ {submittedResult.amount_bw} lembar (Hitam Putih / Print & Copy)</div>}
+                  {submittedResult.amount_color > 0 && <div>+ {submittedResult.amount_color} lembar (Warna / Print & Copy)</div>}
                 </div>
               </div>
               <div className="py-1">
@@ -436,93 +430,125 @@ export default function QuotaRequestForm() {
                   )}
                 </div>
 
-                {/* Quota Overview Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
-                  {/* Card B/W */}
-                  <div className={`p-4 rounded-2xl border transition-all ${verifiedData.remaining_bw <= 0 ? 'bg-rose-950/20 border-rose-500/30' : verifiedData.remaining_bw <= 10 ? 'bg-amber-950/20 border-amber-500/30' : 'bg-slate-900/80 border-slate-800'}`}>
-                    <div className="flex justify-between items-start mb-2">
-                      <span className="text-[11px] font-black uppercase tracking-wider text-slate-400">Print B&W</span>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${verifiedData.remaining_bw <= 0 ? 'bg-rose-500/20 text-rose-400' : verifiedData.remaining_bw <= 10 ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'}`}>
-                        {verifiedData.remaining_bw <= 0 ? 'Habis' : `${verifiedData.remaining_bw} sisa`}
-                      </span>
-                    </div>
-                    <div className="text-xl sm:text-2xl font-black text-white tracking-tight">
-                      {verifiedData.usage_bw} <span className="text-xs font-normal text-slate-500">/ {verifiedData.quota_bw} lbr</span>
-                    </div>
-                    <div className="w-full bg-slate-800 h-1.5 rounded-full mt-3 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${verifiedData.remaining_bw <= 0 ? 'bg-rose-500' : verifiedData.remaining_bw <= 10 ? 'bg-amber-500' : 'bg-blue-500'}`}
-                        style={{ width: `${Math.min(100, Math.round((verifiedData.usage_bw / (verifiedData.quota_bw || 1)) * 100))}%` }}
-                      ></div>
-                    </div>
-                  </div>
-
-                  {/* Card Color */}
-                  <div className={`p-4 rounded-2xl border transition-all ${verifiedData.remaining_color <= 0 ? 'bg-rose-950/20 border-rose-500/30' : verifiedData.remaining_color <= 5 ? 'bg-amber-950/20 border-amber-500/30' : 'bg-slate-900/80 border-slate-800'}`}>
-                    <div className="flex justify-between items-start mb-2">
-                      <span className="text-[11px] font-black uppercase tracking-wider text-slate-400">Print Warna</span>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${verifiedData.remaining_color <= 0 ? 'bg-rose-500/20 text-rose-400' : verifiedData.remaining_color <= 5 ? 'bg-amber-500/20 text-amber-400' : 'bg-purple-500/20 text-purple-400'}`}>
-                        {verifiedData.remaining_color <= 0 ? 'Habis' : `${verifiedData.remaining_color} sisa`}
-                      </span>
-                    </div>
-                    <div className="text-xl sm:text-2xl font-black text-white tracking-tight">
-                      {verifiedData.usage_color} <span className="text-xs font-normal text-slate-500">/ {verifiedData.quota_color} lbr</span>
-                    </div>
-                    <div className="w-full bg-slate-800 h-1.5 rounded-full mt-3 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full ${verifiedData.remaining_color <= 0 ? 'bg-rose-500' : verifiedData.remaining_color <= 5 ? 'bg-amber-500' : 'bg-purple-500'}`}
-                        style={{ width: `${Math.min(100, Math.round((verifiedData.usage_color / (verifiedData.quota_color || 1)) * 100))}%` }}
-                      ></div>
-                    </div>
-                  </div>
-
-                  {/* Card Copy B/W */}
+                {/* Quota Overview Cards (Unified 2-Pool System) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Pool 1: Hitam Putih (B/W) */}
                   {(() => {
-                    const remBwCopy = verifiedData.remaining_copier_bw ?? verifiedData.remaining_copier ?? 0;
-                    const useBwCopy = verifiedData.usage_copier_bw ?? verifiedData.usage_copier ?? 0;
-                    const quoBwCopy = verifiedData.quota_copier_bw ?? verifiedData.quota_copier ?? 0;
+                    const qBw = Number(verifiedData.quota_bw) || 0;
+                    const uPrtBw = Number(verifiedData.usage_bw) || 0;
+                    const uCpyBw = Number(verifiedData.usage_copier_bw) || 0;
+                    const totalUseBw = verifiedData.total_usage_bw != null ? Number(verifiedData.total_usage_bw) : (uPrtBw + uCpyBw);
+                    const remBw = verifiedData.remaining_bw != null ? Number(verifiedData.remaining_bw) : Math.max(0, qBw - totalUseBw);
+                    const pctBw = qBw > 0 ? Math.min(100, Math.round((totalUseBw / qBw) * 100)) : (totalUseBw > 0 ? 100 : 0);
+                    const isExceeded = remBw <= 0;
+                    const isWarning = remBw <= 10 && !isExceeded;
+
                     return (
-                      <div className={`p-4 rounded-2xl border transition-all ${remBwCopy <= 0 ? 'bg-rose-950/20 border-rose-500/30' : remBwCopy <= 5 ? 'bg-amber-950/20 border-amber-500/30' : 'bg-slate-900/80 border-slate-800'}`}>
-                        <div className="flex justify-between items-start mb-2">
-                          <span className="text-[11px] font-black uppercase tracking-wider text-slate-400">Copy B&W</span>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${remBwCopy <= 0 ? 'bg-rose-500/20 text-rose-400' : remBwCopy <= 5 ? 'bg-amber-500/20 text-amber-400' : 'bg-emerald-500/20 text-emerald-400'}`}>
-                            {remBwCopy <= 0 ? 'Habis' : `${remBwCopy} sisa`}
+                      <div className={`p-5 rounded-3xl border transition-all ${isExceeded ? 'bg-rose-950/20 border-rose-500/40' : isWarning ? 'bg-amber-950/20 border-amber-500/30' : 'bg-slate-900/90 border-slate-800'}`}>
+                        <div className="flex justify-between items-start mb-3">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-black uppercase tracking-wider text-white">Hitam Putih (B/W)</span>
+                              <span className="text-[10px] bg-slate-800 text-slate-300 font-bold px-2 py-0.5 rounded-full border border-slate-700">
+                                Print & Copy
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-400 mt-0.5">Kuota gabungan cetak PC & fotokopi</p>
+                          </div>
+                          <span className={`text-[10px] font-black px-2.5 py-1 rounded-full ${isExceeded ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : isWarning ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' : 'bg-blue-500/20 text-blue-400 border border-blue-500/30'}`}>
+                            {isExceeded ? 'Habis (Terkunci)' : isWarning ? `${remBw} Sisa (Menipis)` : `${remBw} Sisa`}
                           </span>
                         </div>
-                        <div className="text-xl sm:text-2xl font-black text-white tracking-tight">
-                          {useBwCopy} <span className="text-xs font-normal text-slate-500">/ {quoBwCopy} lbr</span>
+
+                        <div className="flex items-baseline justify-between mt-2">
+                          <div className="text-2xl sm:text-3xl font-black text-white tracking-tight">
+                            {remBw} <span className="text-xs font-medium text-slate-400">lbr sisa</span>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-xs font-bold text-slate-300">{totalUseBw}</span>
+                            <span className="text-xs text-slate-500"> / {qBw} kuota</span>
+                          </div>
                         </div>
-                        <div className="w-full bg-slate-800 h-1.5 rounded-full mt-3 overflow-hidden">
+
+                        {/* Progress Bar */}
+                        <div className="w-full bg-slate-800/80 h-2 rounded-full mt-3 overflow-hidden">
                           <div
-                            className={`h-full rounded-full ${remBwCopy <= 0 ? 'bg-rose-500' : remBwCopy <= 5 ? 'bg-amber-500' : 'bg-emerald-500'}`}
-                            style={{ width: `${Math.min(100, Math.round((useBwCopy / (quoBwCopy || 1)) * 100))}%` }}
+                            className={`h-full rounded-full transition-all duration-500 ${isExceeded ? 'bg-rose-500' : isWarning ? 'bg-amber-500' : 'bg-gradient-to-r from-blue-500 to-indigo-500'}`}
+                            style={{ width: `${pctBw}%` }}
                           ></div>
+                        </div>
+
+                        {/* Usage Breakdown */}
+                        <div className="mt-3 pt-3 border-t border-slate-800/60 grid grid-cols-2 gap-2 text-[11px]">
+                          <div className="bg-slate-950/60 p-2 rounded-xl border border-slate-800/50">
+                            <span className="text-slate-400 block text-[10px]">🖨️ Print B/W</span>
+                            <span className="font-mono font-bold text-slate-200">{uPrtBw} lbr</span>
+                          </div>
+                          <div className="bg-slate-950/60 p-2 rounded-xl border border-slate-800/50">
+                            <span className="text-slate-400 block text-[10px]">📑 Copy B/W</span>
+                            <span className="font-mono font-bold text-slate-200">{uCpyBw} lbr</span>
+                          </div>
                         </div>
                       </div>
                     );
                   })()}
 
-                  {/* Card Copy Color */}
+                  {/* Pool 2: Warna (Color) */}
                   {(() => {
-                    const remColCopy = verifiedData.remaining_copier_color ?? 0;
-                    const useColCopy = verifiedData.usage_copier_color ?? 0;
-                    const quoColCopy = verifiedData.quota_copier_color ?? 0;
+                    const qCol = Number(verifiedData.quota_color) || 0;
+                    const uPrtCol = Number(verifiedData.usage_color) || 0;
+                    const uCpyCol = Number(verifiedData.usage_copier_color) || 0;
+                    const totalUseCol = verifiedData.total_usage_color != null ? Number(verifiedData.total_usage_color) : (uPrtCol + uCpyCol);
+                    const remCol = verifiedData.remaining_color != null ? Number(verifiedData.remaining_color) : Math.max(0, qCol - totalUseCol);
+                    const pctCol = qCol > 0 ? Math.min(100, Math.round((totalUseCol / qCol) * 100)) : (totalUseCol > 0 ? 100 : 0);
+                    const isExceeded = remCol <= 0;
+                    const isWarning = remCol <= 5 && !isExceeded;
+
                     return (
-                      <div className={`p-4 rounded-2xl border transition-all ${remColCopy <= 0 ? 'bg-rose-950/20 border-rose-500/30' : remColCopy <= 5 ? 'bg-amber-950/20 border-amber-500/30' : 'bg-slate-900/80 border-slate-800'}`}>
-                        <div className="flex justify-between items-start mb-2">
-                          <span className="text-[11px] font-black uppercase tracking-wider text-slate-400">Copy Color</span>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${remColCopy <= 0 ? 'bg-rose-500/20 text-rose-400' : remColCopy <= 5 ? 'bg-amber-500/20 text-amber-400' : 'bg-cyan-500/20 text-cyan-400'}`}>
-                            {remColCopy <= 0 ? 'Habis' : `${remColCopy} sisa`}
+                      <div className={`p-5 rounded-3xl border transition-all ${isExceeded ? 'bg-rose-950/20 border-rose-500/40' : isWarning ? 'bg-amber-950/20 border-amber-500/30' : 'bg-slate-900/90 border-slate-800'}`}>
+                        <div className="flex justify-between items-start mb-3">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-black uppercase tracking-wider text-purple-300">Warna (Color)</span>
+                              <span className="text-[10px] bg-purple-950/60 text-purple-300 font-bold px-2 py-0.5 rounded-full border border-purple-800/50">
+                                Print & Copy
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-400 mt-0.5">Kuota gabungan cetak PC & fotokopi</p>
+                          </div>
+                          <span className={`text-[10px] font-black px-2.5 py-1 rounded-full ${isExceeded ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : isWarning ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' : 'bg-purple-500/20 text-purple-400 border border-purple-500/30'}`}>
+                            {isExceeded ? 'Habis (Terkunci)' : isWarning ? `${remCol} Sisa (Menipis)` : `${remCol} Sisa`}
                           </span>
                         </div>
-                        <div className="text-xl sm:text-2xl font-black text-white tracking-tight">
-                          {useColCopy} <span className="text-xs font-normal text-slate-500">/ {quoColCopy} lbr</span>
+
+                        <div className="flex items-baseline justify-between mt-2">
+                          <div className="text-2xl sm:text-3xl font-black text-white tracking-tight">
+                            {remCol} <span className="text-xs font-medium text-slate-400">lbr sisa</span>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-xs font-bold text-slate-300">{totalUseCol}</span>
+                            <span className="text-xs text-slate-500"> / {qCol} kuota</span>
+                          </div>
                         </div>
-                        <div className="w-full bg-slate-800 h-1.5 rounded-full mt-3 overflow-hidden">
+
+                        {/* Progress Bar */}
+                        <div className="w-full bg-slate-800/80 h-2 rounded-full mt-3 overflow-hidden">
                           <div
-                            className={`h-full rounded-full ${remColCopy <= 0 ? 'bg-rose-500' : remColCopy <= 5 ? 'bg-amber-500' : 'bg-cyan-500'}`}
-                            style={{ width: `${Math.min(100, Math.round((useColCopy / (quoColCopy || 1)) * 100))}%` }}
+                            className={`h-full rounded-full transition-all duration-500 ${isExceeded ? 'bg-rose-500' : isWarning ? 'bg-amber-500' : 'bg-gradient-to-r from-purple-500 to-pink-500'}`}
+                            style={{ width: `${pctCol}%` }}
                           ></div>
+                        </div>
+
+                        {/* Usage Breakdown */}
+                        <div className="mt-3 pt-3 border-t border-slate-800/60 grid grid-cols-2 gap-2 text-[11px]">
+                          <div className="bg-slate-950/60 p-2 rounded-xl border border-slate-800/50">
+                            <span className="text-slate-400 block text-[10px]">🎨 Print Warna</span>
+                            <span className="font-mono font-bold text-purple-200">{uPrtCol} lbr</span>
+                          </div>
+                          <div className="bg-slate-950/60 p-2 rounded-xl border border-slate-800/50">
+                            <span className="text-slate-400 block text-[10px]">🌈 Copy Warna</span>
+                            <span className="font-mono font-bold text-purple-200">{uCpyCol} lbr</span>
+                          </div>
                         </div>
                       </div>
                     );
@@ -549,7 +575,7 @@ export default function QuotaRequestForm() {
                   )}
 
                   <form onSubmit={handleSubmitRequest} className="space-y-5">
-                    {/* Preset Buttons */}
+                    {/* Preset Buttons (Unified 2-Pool) */}
                     <div className="space-y-2">
                       <label className="text-[11px] font-black uppercase tracking-wider text-slate-400 ml-1">
                         Pilihan Cepat Tambahan Kuota
@@ -557,50 +583,58 @@ export default function QuotaRequestForm() {
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                         <button
                           type="button"
-                          onClick={() => handlePresetSelect('BW', 25, 0, 0, 0)}
-                          className={`p-3 rounded-2xl border text-xs font-bold transition-all ${requestType === 'BW' && amountBw === 25 ? 'bg-blue-600 text-white border-blue-500 shadow-md shadow-blue-500/30' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`}
+                          onClick={() => handlePresetSelect('BW', 25, 0)}
+                          className={`p-3 rounded-2xl border text-xs font-bold transition-all ${requestType === 'BW' && amountBw === 25 && amountColor === 0 ? 'bg-blue-600 text-white border-blue-500 shadow-md shadow-blue-500/30' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`}
                         >
-                          +25 Print B/W
+                          +25 B/W
                         </button>
                         <button
                           type="button"
-                          onClick={() => handlePresetSelect('BW', 50, 0, 0, 0)}
-                          className={`p-3 rounded-2xl border text-xs font-bold transition-all ${requestType === 'BW' && amountBw === 50 ? 'bg-blue-600 text-white border-blue-500 shadow-md shadow-blue-500/30' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`}
+                          onClick={() => handlePresetSelect('BW', 50, 0)}
+                          className={`p-3 rounded-2xl border text-xs font-bold transition-all ${requestType === 'BW' && amountBw === 50 && amountColor === 0 ? 'bg-blue-600 text-white border-blue-500 shadow-md shadow-blue-500/30' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`}
                         >
-                          +50 Print B/W
+                          +50 B/W
                         </button>
                         <button
                           type="button"
-                          onClick={() => handlePresetSelect('BW', 100, 0, 0, 0)}
-                          className={`p-3 rounded-2xl border text-xs font-bold transition-all ${requestType === 'BW' && amountBw === 100 ? 'bg-blue-600 text-white border-blue-500 shadow-md shadow-blue-500/30' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`}
+                          onClick={() => handlePresetSelect('BW', 100, 0)}
+                          className={`p-3 rounded-2xl border text-xs font-bold transition-all ${requestType === 'BW' && amountBw === 100 && amountColor === 0 ? 'bg-blue-600 text-white border-blue-500 shadow-md shadow-blue-500/30' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`}
                         >
-                          +100 Print B/W
+                          +100 B/W
                         </button>
                         <button
                           type="button"
-                          onClick={() => handlePresetSelect('COPIER_BW', 0, 0, 50, 0)}
-                          className={`p-3 rounded-2xl border text-xs font-bold transition-all ${requestType === 'COPIER_BW' && amountCopierBw === 50 ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-500/30' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`}
+                          onClick={() => handlePresetSelect('COLOR', 0, 20)}
+                          className={`p-3 rounded-2xl border text-xs font-bold transition-all ${requestType === 'COLOR' && amountColor === 20 && amountBw === 0 ? 'bg-purple-600 text-white border-purple-500 shadow-md shadow-purple-500/30' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`}
                         >
-                          +50 Copy B/W
+                          +20 Warna
                         </button>
                         <button
                           type="button"
-                          onClick={() => handlePresetSelect('COPIER_COLOR', 0, 0, 0, 25)}
-                          className={`p-3 rounded-2xl border text-xs font-bold transition-all ${requestType === 'COPIER_COLOR' && amountCopierColor === 25 ? 'bg-cyan-600 text-white border-cyan-500 shadow-md shadow-cyan-500/30' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`}
+                          onClick={() => handlePresetSelect('BOTH', 50, 20)}
+                          className={`p-3 rounded-2xl border text-xs font-bold transition-all ${requestType === 'BOTH' && amountBw === 50 && amountColor === 20 ? 'bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-500/30' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`}
                         >
-                          +25 Copy Color
+                          +50 B/W & +20 Col
                         </button>
                       </div>
                     </div>
 
                     {/* Fine-grained Custom inputs */}
                     <div className="p-4 bg-slate-950/60 border border-slate-800/80 rounded-2xl space-y-3">
-                      <div className="text-[11px] font-black uppercase tracking-wider text-slate-400">
-                        Atau Sesuaikan Jumlah Lembar:
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                        <div className="text-[11px] font-black uppercase tracking-wider text-slate-400">
+                          Atau Tentukan Jumlah Lembar Bebas:
+                        </div>
+                        <span className="text-[10px] text-blue-400 font-semibold bg-blue-500/10 px-2.5 py-0.5 rounded-full border border-blue-500/20 w-fit">
+                          Berlaku Bersama untuk Print & Fotokopi
+                        </span>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-slate-400">Print B/W</label>
+                          <label className="text-[11px] font-bold text-slate-300 flex items-center justify-between">
+                            <span>Hitam Putih / B&W (Lembar)</span>
+                            <span className="text-[10px] text-slate-500 font-normal">Print & Copy</span>
+                          </label>
                           <input
                             type="number"
                             min="0"
@@ -610,11 +644,14 @@ export default function QuotaRequestForm() {
                               setAmountBw(Math.max(0, parseInt(e.target.value) || 0));
                               setRequestType('CUSTOM');
                             }}
-                            className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-blue-500"
+                            className="w-full px-4 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-sm focus:outline-none focus:border-blue-500 font-bold"
                           />
                         </div>
                         <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-slate-400">Print Color</label>
+                          <label className="text-[11px] font-bold text-purple-300 flex items-center justify-between">
+                            <span>Warna / Color (Lembar)</span>
+                            <span className="text-[10px] text-purple-400/80 font-normal">Print & Copy</span>
+                          </label>
                           <input
                             type="number"
                             min="0"
@@ -624,38 +661,13 @@ export default function QuotaRequestForm() {
                               setAmountColor(Math.max(0, parseInt(e.target.value) || 0));
                               setRequestType('CUSTOM');
                             }}
-                            className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-purple-500"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-emerald-400">Copy B/W</label>
-                          <input
-                            type="number"
-                            min="0"
-                            max="500"
-                            value={amountCopierBw}
-                            onChange={(e) => {
-                              setAmountCopierBw(Math.max(0, parseInt(e.target.value) || 0));
-                              setRequestType('CUSTOM');
-                            }}
-                            className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-emerald-500"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-cyan-400">Copy Color</label>
-                          <input
-                            type="number"
-                            min="0"
-                            max="500"
-                            value={amountCopierColor}
-                            onChange={(e) => {
-                              setAmountCopierColor(Math.max(0, parseInt(e.target.value) || 0));
-                              setRequestType('CUSTOM');
-                            }}
-                            className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-cyan-500"
+                            className="w-full px-4 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-sm focus:outline-none focus:border-purple-500 font-bold"
                           />
                         </div>
                       </div>
+                      <p className="text-[11px] text-slate-400 bg-slate-900/50 p-2.5 rounded-xl border border-slate-800 leading-relaxed">
+                        💡 <strong>Informasi Kuota Gabungan:</strong> Penambahan kuota Hitam Putih (B/W) maupun Warna (Color) akan otomatis dapat dipakai baik saat mencetak langsung dari PC/laptop maupun saat fotokopi di mesin Ricoh.
+                      </p>
                     </div>
 
                     {/* WhatsApp Notif Target */}
